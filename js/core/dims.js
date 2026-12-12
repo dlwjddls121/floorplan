@@ -196,19 +196,27 @@ export function exteriorJointPolygons(project, derived, ids) {
 // its dashes where they were). Through walls overlapping or meeting at P, to the face of the last one; a
 // point on the edge between two pieces of a wall (the line ends at the node splitting them) counts as
 // inside. polys: world polygons ([{x,y}] | { points }). → distance (0: P is not in a red wall)
+// That edge is found by the probes 0.01 mm beside the line. A polygon found by them alone counts only when the
+// line runs along its outline up to its next crossing; else the line merely touches it: it starts at the node
+// of two pieces off square to their joint (the probe beside it lies in the other piece), or has just left the
+// polygon through a face at under 45° (the probe beside it is still inside). Such a polygon has no crossing
+// beyond t (or a far one), and the whole rest of the line counted as inside, so a line meeting its red walls
+// off square could vanish in 외벽 표시 and 외벽 보기 (user 2026-12-10; B6 of tests/shapes_B.js).
 export function runInsideFrom(P, Q, polys) {
   const L = Math.hypot(Q.x - P.x, Q.y - P.y);
   if (!(L > 1e-6) || !polys || !polys.length) return 0;
   const d = { x: (Q.x - P.x) / L, y: (Q.y - P.y) / L };
   const side = { x: -d.y * 0.01, y: d.x * 0.01 };
   const list = polys.map((pl) => (Array.isArray(pl) ? pl : pl && pl.points)).filter((pts) => Array.isArray(pts) && pts.length >= 3);
+  const on = (s) => ({ x: P.x + d.x * s, y: P.y + d.y * s });
+  const beside = (p, pts) => pointInPolygon({ x: p.x + side.x, y: p.y + side.y }, pts) || pointInPolygon({ x: p.x - side.x, y: p.y - side.y }, pts);
   let t = 0;
   for (let k = 0; k < 16 && t < L; k++) {
-    const at = { x: P.x + d.x * (t + 0.01), y: P.y + d.y * (t + 0.01) };
-    const probes = [at, { x: at.x + side.x, y: at.y + side.y }, { x: at.x - side.x, y: at.y - side.y }];
+    const at = on(t + 0.01);
     let next = t;
     for (const pts of list) {
-      if (!probes.some((p) => pointInPolygon(p, pts))) continue;
+      const inside = pointInPolygon(at, pts);
+      if (!inside && !beside(at, pts)) continue;
       // The first crossing of P→Q with this polygon's outline beyond t.
       let exit = L;
       for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -221,6 +229,11 @@ export function runInsideFrom(P, Q, polys) {
         const v = (rx * d.y - ry * d.x) / den;     // along a→b
         if (v < -1e-9 || v > 1 + 1e-9 || u <= t + 1e-6) continue;
         if (u < exit) exit = u;
+      }
+      // Found beside the line alone: halfway to that crossing the line must still be in it or along its outline.
+      if (!inside) {
+        const m = on((t + exit) / 2);
+        if (!pointInPolygon(m, pts) && !beside(m, pts)) continue;
       }
       if (exit > next) next = exit;
     }
@@ -244,6 +257,9 @@ export function runInsideFrom(P, Q, polys) {
 //    side of a room the meeting point is the room's inner corner (where the solver measures to). A
 //    very sharp mitre is cut off: outside a sharp corner (the gap wider than 180°) at MITRE_LIMIT ×
 //    the thicker wall from the node, a room corner sharper than about 7° at MITRE_LIMIT_INNER ×.
+//    A cut-off reaching further from the node than its limit plus the thicker wall (a near-straight
+//    joint of walls of different thickness: the cut-off line runs almost along the faces) is not
+//    used: that joint is square at the node, as a straight one (see faceJoin).
 //  - A free end is cut square at its node.
 // item: { edge, a, b, t }; byNode: Map nodeId → items (dividers and walls without thickness are not
 // joined to). → [{x, y}] | null (no length or no thickness)
@@ -292,7 +308,7 @@ export function wallOutline(item, byNode) {
 
 // The end of `item` at node N (id nodeId), leaving N in unit direction v, mitred against the walls
 // `others` meeting there. → [Q (own face on the right of v), N, (cut-off point on the next wall's
-// face), P (own face on the left of v)]; a free end → [Q, P] at N.
+// face, or that face at the node: faceJoin), P (own face on the left of v)]; a free end → [Q, P] at N.
 function mitreCap(item, N, nodeId, v, others) {
   const h = item.t / 2;
   const vn = { x: -v.y, y: v.x };                 // left of v (the side of increasing angle)
@@ -328,6 +344,16 @@ function mitreCap(item, N, nodeId, v, others) {
 // Where face `side` (+1 left, −1 right of v) of a wall leaving N along v (half thickness h) meets face
 // `oside` of the wall leaving N along w (half thickness hw); the gap between the two faces is `gap`
 // radians. → { own: point on the own face, other: point on the other face when the join is cut off }
+// Near-straight joints (checker 2026-12-11, user 2026-12-11 "같이 고쳐"): where walls of different
+// thickness meet nearly straight (a wall split where another wall or a 구역 나누기 선 meets it, its pieces
+// a hair off straight after [회전] rounds the corners to 0.01 mm, or a few degrees off as drawn), their
+// faces meet far away and the cut-off line across the gap's bisector runs almost along the faces: the
+// cut-off points lay up to 10¹⁰ mm away after a turn (the plan vanished on the screen and on paper but
+// for one line across) and metres away at bends of a few degrees. A cut-off point further from the node
+// than the limit plus the thicker wall is never used: the joint is then square at the node, as an exactly
+// straight joint is; on the outside of the bend (gap over 180°) the two square ends are joined straight
+// (`other`: the other wall's face at the node), so the narrow wedge between them is not left open; inside
+// the bend they overlap.
 function faceJoin(N, v, h, side, w, hw, oside, gap) {
   const vn = { x: -v.y, y: v.x }, wn = { x: -w.y, y: w.x };
   const p0 = { x: N.x + vn.x * h * side, y: N.y + vn.y * h * side };   // own face at the node
@@ -350,7 +376,10 @@ function faceJoin(N, v, h, side, w, hw, oside, gap) {
     const k = (limit - ((p.x - N.x) * bx + (p.y - N.y) * by)) / dd;
     return { x: p.x + d.x * k, y: p.y + d.y * k };
   };
-  return { own: along(p0, v), other: along(q0, w) };
+  const own = along(p0, v), other = along(q0, w);
+  const reach = limit + 2 * Math.max(h, hw);
+  if (Math.hypot(own.x - N.x, own.y - N.y) <= reach && Math.hypot(other.x - N.x, other.y - N.y) <= reach) return { own, other };
+  return { own: p0, other: gap > Math.PI ? q0 : null };
 }
 
 export function boxOf(points) {

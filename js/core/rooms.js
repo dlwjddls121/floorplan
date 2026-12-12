@@ -402,3 +402,82 @@ export function sidesForEdge(derived, edgeId) {
   }
   return out;
 }
+
+// ---- 구역 나누기 선 the outputs leave out ------------------------------------------------------------
+
+// One space with two names (user 2026-12-08: "같은 공간인데 이름을 두개 붙이고 싶을때 … 출력할때는 보이지 않는 선을
+// 만들어서 공간구분 할수 있도록"; chosen: "높이 같으면 자동", no new button): a 구역 나누기 선 between two rooms of the
+// same ceiling height H (equal numbers, or both empty) is not drawn in any output (전체 도면, 외벽 표시, 치수선 없이 and
+// 그림만, turned or not, and the [출력] preview: ui/output.js drawPaperDividers), 치수선 없이 does not write the values
+// along such lines only (a side made only of them, a measured total along them only: ui/render.js drawPaperPlanText),
+// and the editor draws it lighter (ui/render.js drawDividers). Decided per divider edge (a line split at corners,
+// piece by piece) from the rooms whose sides (roomSides) hold it, every time it is drawn: nothing is saved, the checks
+// and the solve do not change. Left out only when exactly two different rooms have it in their sides, both rooms are
+// there and neither is a 실 아님 space (not a 실); one H empty and the other not, two different H, a loose end (in no
+// side), the same room on both faces or no room on a face: it stays (what is not known is drawn).
+// → Set of the divider edge ids the outputs leave out
+export function hiddenDividers(project, derived) {
+  const out = new Set();
+  if (!project || !derived || !Array.isArray(derived.rooms)) return out;
+  const dividers = new Set((project.edges || []).filter((e) => e && e.kind === 'divider').map((e) => e.id));
+  if (!dividers.size) return out;
+  const roomsOf = new Map();   // divider edge id → Map roomId → derived room
+  for (const dr of derived.rooms) {
+    if (!dr) continue;
+    for (const side of dr.sides || []) {
+      for (const id of side.edgeIds || []) {
+        if (!dividers.has(id)) continue;
+        if (!roomsOf.has(id)) roomsOf.set(id, new Map());
+        roomsOf.get(id).set(dr.roomId, dr);
+      }
+    }
+  }
+  for (const [id, rooms] of roomsOf) {
+    if (rooms.size !== 2) continue;
+    const [p, q] = [...rooms.values()];
+    if (!p.roomId || !q.roomId || !p.room || !q.room || p.room.notRoom || q.room.notRoom) continue;
+    if (ceilingOf(p.room) === ceilingOf(q.room)) out.add(id);
+  }
+  return out;
+}
+
+// The ids of the values 치수선 없이 does not write, those along 구역 나누기 선 the outputs leave out only (hiddenDividers):
+// the per-side values ('v:<roomId>|<side key>', ui/render.js layoutScreenText addValues; a computed part c is written
+// there as 'v:<c.room>|<measureSideKey(c)>') of the sides whose edges are all such lines, and the measured totals across a
+// line ('전체 5000', 't:<measureId>', addSpanTotals) whose every part is such a side (a value typed on a 구역 나누기 선, then
+// a second one drawn across it). A total along walls stays, also where it crosses such a line. One rule for the texts
+// (ui/render.js drawPaperPlanText) and for its ※ line on the computed parts (ui/output.js notesForChoices; checkers
+// 2026-12-10: the line stayed on a page that wrote no bracketed value). → Set
+export function hiddenSideValues(project, derived) {
+  const hidden = hiddenDividers(project, derived);
+  const out = new Set();
+  if (!hidden.size) return out;
+  const along = (side) => !!side && Array.isArray(side.edgeIds) && side.edgeIds.length > 0
+    && side.edgeIds.every((id) => hidden.has(id));
+  const byRoom = new Map();
+  for (const r of derived.rooms) {
+    byRoom.set(r.roomId, r);
+    for (const side of r.sides || []) {
+      if (along(side)) out.add(`v:${r.roomId}|${side.key}`);
+    }
+  }
+  for (const sp of derived.spans || []) {
+    const parts = sp && Array.isArray(sp.parts) ? sp.parts : [];
+    // Each part's side as addSpanTotals finds it.
+    const sideOf = (p) => {
+      const dr = byRoom.get(p.roomId), sides = (dr && dr.sides) || [];
+      const at = sides[p.sideIndex];
+      return at && at.key === p.sideKey ? at : sides.find((s) => s.key === p.sideKey);
+    };
+    if (parts.length && parts.every((p) => along(sideOf(p)))) out.add(`t:${sp.measureId}`);
+  }
+  return out;
+}
+
+// A room's ceiling height H as the plan writes it ('H: 2400'): its number, or null when it has none.
+function ceilingOf(room) {
+  const h = room.height;
+  if (h == null || h === '') return null;
+  const v = Number(h);
+  return Number.isFinite(v) ? v : null;
+}

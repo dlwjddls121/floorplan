@@ -30,6 +30,9 @@ export const COLORS = {
   originMark: '#C9CDD3',
   wall: '#111111',
   divider: '#111111',
+  // A 구역 나누기 선 the outputs leave out (two rooms of the same H, core/rooms.js hiddenDividers; user 2026-12-08): on the
+  // screen the same dashes in a light gray, so the one drawing still sees where the space is split.
+  dividerHidden: '#9AA0A6',
   roomName: '#111111',
   roomNameEmpty: '#9AA0A6',
   notRoomFill: 'rgba(120, 120, 120, 0.10)',

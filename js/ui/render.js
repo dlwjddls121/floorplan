@@ -28,7 +28,7 @@ import {
 } from '../core/labels.js';
 import { PAPER_STYLE, PT_MM, paperSmallTexts } from '../core/printlayout.js';
 import { pointInPolygon } from '../core/geom.js';
-import { measureSideKey } from '../core/rooms.js';
+import { measureSideKey, hiddenDividers, hiddenSideValues } from '../core/rooms.js';
 import { resolvedKeys, residualCheckNow } from '../core/checkkeys.js';
 import { FIXTURE_STYLE, fixtureInnerLineMM } from './draw-fixtures.js';
 import { paperTextWidth } from './paperfont.js';
@@ -124,9 +124,11 @@ export function renderPlan(ctx, source, view, options = {}) {
   // Export mode: 0.35 paper mm. view.scale is canvas units per WORLD mm, so the paper width must be
   // given by the caller (dividerWidth); without it, assume 1:60 at view.scale.
   const divW = o.dividerWidth != null ? o.dividerWidth : (screen ? LINES.divider : LINES.dividerExport * 60 * view.scale);
-  // Dashed (점선): a 구역 나누기 선 is not a wall.
+  // Dashed (점선): a 구역 나누기 선 is not a wall. On the screen the ones the outputs leave out (two rooms of the same H,
+  // core/rooms.js hiddenDividers) are drawn lighter.
   const paperMM = divW / LINES.dividerExport;   // canvas units per paper mm (export mode)
-  drawDividers(ctx, view, geo, divW, screen ? DIVIDER_DASH_PX : DIVIDER_DASH_PAPER_MM.map((v) => v * paperMM), redWalls);
+  const lighter = screen ? hiddenDividers(project, derived) : null;
+  drawDividers(ctx, view, geo, divW, screen ? DIVIDER_DASH_PX : DIVIDER_DASH_PAPER_MM.map((v) => v * paperMM), redWalls, lighter);
   if (screen && o.selectedEdges && o.selectedEdges.length) {
     drawWalls(ctx, view, geo, new Set(o.selectedEdges), COLORS.selectWall, finishes);
     clearCutouts(ctx, view, cutouts, o.background || COLORS.canvasBg);
@@ -357,7 +359,9 @@ function clearCutouts(ctx, view, cutouts, color) {
 // Each divider is its own dashed path, so the dashes start at its end and look the same on every line.
 // redWalls: world polygons of the walls drawn red (외벽 보기): a line ending in one starts at its face
 // (dims.js runInsideFrom), its dashes where they were.
-function drawDividers(ctx, view, geo, width, dash = [], redWalls = null) {
+// lighter: Set of divider edge ids drawn in COLORS.dividerHidden (the screen: the ones the outputs leave out,
+// core/rooms.js hiddenDividers), the same width and dashes.
+function drawDividers(ctx, view, geo, width, dash = [], redWalls = null, lighter = null) {
   ctx.save();
   ctx.strokeStyle = COLORS.divider;
   ctx.lineWidth = width;
@@ -365,6 +369,7 @@ function drawDividers(ctx, view, geo, width, dash = [], redWalls = null) {
   ctx.setLineDash(dash);
   for (const item of geo.edges) {
     if (item.edge.kind !== 'divider') continue;
+    ctx.strokeStyle = lighter && lighter.has(item.edge.id) ? COLORS.dividerHidden : COLORS.divider;
     let A = item.a, B = item.b, offset = 0;
     if (redWalls && redWalls.length) {
       const t = trimmedLine(item.a, item.b, redWalls);
@@ -3114,8 +3119,11 @@ function drawValue(ctx, c, v, cand, paper = false) {
 // texts of the editor without 치수선 보기 — room names with H, each side's measured value inside the
 // room near its wall, window/door, fixture and 실 아님 labels — placed by the same text layer as the
 // screen, at paper sizes (font units = pt: the context is scaled by canvas px per pt). Nothing is left
-// out (paperText: every item mustShow). opts: the paper draw options of output.js renderPaper
-// ({ toPx, pxPerMM, paper: { pxPerPaperMM, scale }, offsetScale }). → the shown items
+// out (paperText: every item mustShow), but for the values along 구역 나누기 선 the outputs do not draw (a side made
+// only of them, a measured total along them only: core/rooms.js hiddenSideValues, hiddenDividers; user 2026-12-08):
+// they are laid out as before, so that no other text moves, and not written. opts: the paper draw options of
+// output.js renderPaper ({ toPx, pxPerMM, paper: { pxPerPaperMM, scale }, offsetScale }). → the shown items (the
+// ones written)
 export function drawPaperPlanText(ctx, project, derived, opts) {
   if (!project || !derived || !opts || !opts.paper || typeof opts.toPx !== 'function') return [];
   const pxPerPt = opts.paper.pxPerPaperMM * PT_MM;
@@ -3138,11 +3146,13 @@ export function drawPaperPlanText(ctx, project, derived, opts) {
     },
   };
   const geo = buildGeometry(project, derived);
+  const unwritten = hiddenSideValues(project, derived);
   let shown = [];
   ctx.save();
   try {
     ctx.scale(pxPerPt, pxPerPt);
     shown = layoutScreenText(ctx, view, project, derived, geo, font, o);
+    if (unwritten.size) shown = shown.filter(({ it }) => !(it.kind === 'value' && unwritten.has(it.id)));
     drawTextLayout(ctx, view, shown, o);
   } finally {
     ctx.restore();

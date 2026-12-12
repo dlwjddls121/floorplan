@@ -29,7 +29,8 @@
 // room, ui/render.js drawPaperPlanText), 그림만 (choices.drawingOnly: the picture and the room names only, user
 // 2026-11-21: "그림만에 실 이름까지는 표시 되도록"; each name written where 전체 도면 writes it, without its H). All four
 // use the same layout (scale and position), so they overlay exactly; 전체 도면 is 외벽 표시 without the red and the
-// legend, pixel for pixel.
+// legend, pixel for pixel. A 구역 나누기 선 between two rooms of the same H is in none of them (one space with two names,
+// user 2026-12-08: core/rooms.js hiddenDividers).
 // [↻ 도면 회전] in the dialog turns the plan itself a quarter turn (ctx.rotate; core/rotate.js).
 // Every text of every kind is measured and drawn in the bundled output font (theme.js PAPER_FONT_STACK,
 // ui/paperfont.js; user 2026-11-01), so a household prints the same on the PC and on the tablet. Each file
@@ -58,6 +59,7 @@ import { drawPaperPlanText, paintExterior, trimmedLine } from './render.js';
 import { LINES, COLORS, paperFont } from './theme.js';
 import { ensurePaperFont, loadPaperFont, onPaperFontReady, paperFontReady, paperTextWidth } from './paperfont.js';
 import { exteriorIds } from '../core/exterior.js';
+import { hiddenDividers, hiddenSideValues, measureSideKey } from '../core/rooms.js';
 import { PAPER_STYLE, PT_MM, paperSmallTexts } from '../core/printlayout.js';
 import { canvasToBlob, buildRasterPdf } from '../io/export.js';
 import { downloadBlob, isDesktopPlatform, isDefaultHouseholdName, householdFilePart } from '../io/fileio.js';
@@ -151,10 +153,18 @@ export function notesForChoices(project, derived, choices, baseNotes = []) {
   const pairNote = hasDifferentPairs(project, derived, sets);
   const has = base.some((l) => SPLIT_COMPUTED_NOTES.includes(l));
   // The chains may leave a computed part out (a measured dimension covers the same stretch); 치수선
-  // 없이 writes every computed part in brackets, so it needs the note whenever there is one.
+  // 없이 writes every computed part in brackets, at its side's value, but those along a 구역 나누기 선 the outputs
+  // leave out (core/rooms.js hiddenSideValues, the rule of ui/render.js drawPaperPlanText; user 2026-12-08): its note
+  // names what split the parts it writes, and there is none when it writes none (checkers 2026-12-10). The band
+  // still counts every computed part (allNote), so no 종류's layout changes.
   const chainsNote = has ? null : splitComputedNote(sets.flatMap((r) => r.dims));
-  const allNote = has ? null : splitComputedNote((derived && derived.computedMeasures) || []);
-  const splitNote = choices.noDims ? allNote : chainsNote;
+  const computed = (derived && derived.computedMeasures) || [];
+  const allNote = has ? null : splitComputedNote(computed);
+  const written = () => {
+    const unwritten = hiddenSideValues(project, derived);
+    return unwritten.size ? computed.filter((c) => c && !unwritten.has(`v:${c.room}|${measureSideKey(c)}`)) : computed;
+  };
+  const splitNote = choices.noDims ? allNote && splitComputedNote(written()) : chainsNote;
   const lines = base.slice();
   if (splitNote) lines.push(splitNote);
   // 치수선 없이 writes every room's own value, so 양쪽 값 does not apply there.
@@ -220,8 +230,10 @@ export const DIVIDER_DASH_MM = [2.0, 1.2];
 
 // redWalls: world polygons of the walls painted red (외벽 표시): a line ending in one starts at its face
 // (render.js trimmedLine), drawn by itself with its dashes where they were; the others as before.
+// A line between two rooms of the same H is left out, in every kind (core/rooms.js hiddenDividers; user 2026-12-08).
 function drawPaperDividers(ctx, project, derived, opts, redWalls = null) {
   const nodes = new Map((project.nodes || []).map((n) => [n.id, n]));
+  const hidden = hiddenDividers(project, derived);
   ctx.save();
   ctx.strokeStyle = '#000000';
   ctx.lineWidth = LINES.dividerExport * opts.paper.pxPerPaperMM;
@@ -231,7 +243,7 @@ function drawPaperDividers(ctx, project, derived, opts, redWalls = null) {
   const cut = [];
   ctx.beginPath();
   for (const e of project.edges || []) {
-    if (e.kind !== 'divider') continue;
+    if (e.kind !== 'divider' || hidden.has(e.id)) continue;
     const a = nodes.get(e.a), b = nodes.get(e.b);
     if (!a || !b) continue;
     if (redWalls && redWalls.length) {
@@ -324,7 +336,8 @@ function pageParts(project, derived, job) {
 }
 
 // The picture: the white page, the walls (외벽 표시: the exterior ones red), 실 아님 spaces, fixtures, openings and
-// 구역 나누기 선 (all of 그림만). → the walls drawn red: Set of wall ids | null
+// 구역 나누기 선 (all of 그림만; not those between two rooms of the same H, drawPaperDividers). → the walls drawn red:
+// Set of wall ids | null
 function paintPicture(ctx, project, derived, job) {
   const { o, u, layout } = job;
   ctx.save();
