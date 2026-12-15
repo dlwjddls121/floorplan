@@ -55,7 +55,9 @@ export const DEFAULT_SLIDING_WIDTH = { 2: 1600, 3: 2400 };
 // so the reach is the same on the screen at every zoom. Never more than a quarter of the wall's clear
 // length, so the middle of a short wall never sticks to a corner.
 export const ANCHOR_MM = 150;
-// Smallest drawn width (mm).
+// Smallest drawn width (mm) of an opening whose width is not typed (drawn only, or made narrower with [−]). A
+// typed width is drawn as typed, from the 100 mm the size field takes (user 2026-12-15: a real size is never
+// too small; before, a typed 150 was drawn 200 wide under its '150' label).
 export const MIN_WIDTH = 200;
 
 // ---- labels (plan §1-3) ------------------------------------------------------------------------
@@ -312,8 +314,10 @@ function runFrom(ix, edge, nodeId) {
 
 // Drawn width of an opening (mm), before clipping to its wall.
 export function nominalWidth(o) {
-  const w = posNum(o.width) || posNum(o.drawWidth);
-  if (w) return Math.max(MIN_WIDTH, w);
+  const typed = posNum(o.width);
+  if (typed) return typed;
+  const drawn = posNum(o.drawWidth);
+  if (drawn) return Math.max(MIN_WIDTH, drawn);
   const leaves = slidingLeaves(o);
   if (leaves) return DEFAULT_SLIDING_WIDTH[leaves];
   return DEFAULT_DRAW_WIDTH[o.kind] || DEFAULT_DRAW_WIDTH.window;

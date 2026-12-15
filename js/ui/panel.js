@@ -923,7 +923,8 @@ export class PanelController {
   }
 
   // [만들기] and [그대로] both use the typed sizes; a side without a typed size keeps the drawn size.
-  // ([그대로] also takes a number still being typed in the active field.)
+  // ([그대로] also takes a number still being typed in the active field.) Any size above 0 is a room:
+  // there are very small rooms (user 2026-12-15; before, under 300 mm was refused).
   _finishRect(fromButton = false) {
     const s = this.state;
     if (fromButton && this.buffer.edited) {
@@ -933,8 +934,8 @@ export class PanelController {
     }
     const w = s.values[0] ?? s.drawn.w;
     const h = s.values[1] ?? s.drawn.h;
-    if (!(w >= 300 && h >= 300)) {
-      this.ctx.toast('가로·세로는 300mm 이상이어야 합니다.', { type: 'warn' });
+    if (!(w > 0 && h > 0)) {
+      this.ctx.toast('가로·세로에 0보다 큰 숫자를 넣어 주세요.', { type: 'warn' });
       this._render();
       return;
     }

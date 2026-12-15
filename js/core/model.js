@@ -16,7 +16,7 @@ import { solve, solutionAt, thicknessPriors, scaleRatios, median, sketchInnerLen
 import { installOpenings, reconcileOpenings, sanitizeOpenings } from './openings.js';
 import { installFixtures, normalizeFixture } from './fixtures.js';
 import { installMemo, validMemo } from './memo.js';
-import { installDims } from './dims.js';
+import { installDims, wallThickness } from './dims.js';
 import { installRotate } from './rotate.js';
 import { installErase, carryMerged } from './erase.js';
 import { installExterior, withExteriorMarksOnly } from './exterior.js';
@@ -48,6 +48,11 @@ export const FACE_GAP_MM = 5;
 export const OUTLIER_FACTOR = 4;
 export const OUTLIER_MIN_MM = 200;
 const DRAWN_FACTOR = 6;
+// 실 추가 of a room about as small as the snap distance or smaller (user 2026-12-15: there are very small
+// rooms, no size is too small): its snapping reaches at most this fraction of its own size, so its own
+// sides and corners never snap onto each other (addRectRoom). Before, a 200 mm room at the first zoom's
+// 300 mm snap folded to nothing and left a stray wall piece.
+const SMALL_ROOM_SNAP = 0.4;
 // Kept measures / rooms whose side or face is gone for now (DESIGN.md §7.7): at most this many, newest kept.
 export const MAX_DETACHED_MEASURES = 100;
 export const MAX_DETACHED_ROOMS = 30;
@@ -2214,22 +2219,59 @@ export class DocStore {
     return { edgeIds: [...new Set(edgeIds)].filter((id) => this.project.edges.some((e) => e.id === id)) };
   }
 
-  // Rectangle room: four walls (sides near existing parallel walls snap onto them).
+  // Rectangle room: four walls (sides near existing parallel walls snap onto them). The rectangle runs
+  // from (x, y) towards (x + w, y + h); w and h may be negative (실 추가: from the corner where the drag
+  // started).
   // opts.measure stores the requested sizes as measured inner lengths of the new room, in the same undo
   // step: true = both, or { w: bool, h: bool } for one of them (w on the top side, h on the left side).
   // The stored values are |w| and |h| as given (what the user typed), not the snapped wall distance;
-  // the solver then moves the walls to fit them. → { roomId }
+  // the solver then moves the walls to fit them. A measured size is drawn about a wall thickness longer
+  // (half an inner and half an outer wall more, its far side moving away from (x, y)), as the solve will
+  // make it: inner = centre − t/2 − t/2. Drawn with the value as its centre length, the room's drawing
+  // said a wall thickness less than its values, which as the first values rescaled the whole plan by
+  // (value + t) / value: ×4 for a 50 mm room (2026-12-15). → { roomId }
   addRectRoom(x, y, w, h, { snapMM = 200, measure = false } = {}) {
     const measureW = measure === true || !!(measure && measure.w);
     const measureH = measure === true || !!(measure && measure.h);
     const typedW = Math.abs(w), typedH = Math.abs(h);
-    let x0 = Math.min(x, x + w), x1 = Math.max(x, x + w);
-    let y0 = Math.min(y, y + h), y1 = Math.max(y, y + h);
+    const settings = { ...DEFAULT_SETTINGS, ...(this.project.settings || {}) };
+    const wall = (Number(settings.intWall) + Number(settings.extWall)) / 2;
+    if (wall > 0 && measureW && typedW > 0) w = Math.sign(w) * (typedW + wall);
+    if (wall > 0 && measureH && typedH > 0) h = Math.sign(h) * (typedH + wall);
+    if (!(Math.abs(w) >= 1 && Math.abs(h) >= 1)) return { roomId: null };
+    // Per direction (2026-12-15). A typed size: the side where the drag started snaps onto a parallel wall
+    // within the snap, or onto a wall it starts in or next to (face within half the thinner wall setting,
+    // or a third of the snap), as a new wall there would overlap it: zoomed in, a corner as it is seen. The
+    // room is drawn from there with the typed size (it moves with that side instead of stretching), and its
+    // far side snaps only within SMALL_ROOM_SNAP × its size: the drawing keeps the typed size (stretched by
+    // the snap, a small room's drawing said much more than its values, and as the first values those
+    // rescaled the whole plan). A drawn size: both sides snap to a wall line within the snap, as before.
+    // Either way, where the far side would fold the room (onto the same wall line, crossed, or under half
+    // its size: a room about as small as the snap), it snaps only to a line within SMALL_ROOM_SNAP × the
+    // room's size, and so does a drawn room's first side.
+    const minWall = Math.min(Number(settings.intWall), Number(settings.extWall));
+    const faceGap = Math.max(snapMM / 3, minWall > 0 ? minWall / 2 : 0);
+    const thick = (e) => wallThickness(e, this.project, this.derived);
+    const snapAxis = (orient, a, d, typed, lo, hi) => {
+      const at = (value, reach, faceReach) => snapToParallelWall(this.project, orient, value, lo, hi, reach,
+        faceReach > 0 ? { thick, reach: faceReach } : null);
+      const size = Math.abs(d), dir = Math.sign(d);
+      const small = Math.min(snapMM, SMALL_ROOM_SNAP * size);
+      let s0 = at(a, snapMM, typed ? faceGap : 0);
+      const far = typed ? s0 + d : a + d;
+      let s1 = typed ? at(far, small, Math.min(small, faceGap)) : at(far, snapMM, 0);
+      if (dir * (s1 - s0) < 0.5 * size) {
+        if (!typed) s0 = at(a, small, 0);
+        s1 = at(far, small, 0);
+      }
+      return s0 < s1 ? [s0, s1] : [s1, s0];
+    };
+    const [y0, y1] = snapAxis('h', y, h, measureH, Math.min(x, x + w), Math.max(x, x + w));
+    const [x0, x1] = snapAxis('v', x, w, measureW, y0, y1);
     if (x1 - x0 < 1 || y1 - y0 < 1) return { roomId: null };
-    const snapLine = (orient, value, lo, hi) => snapToParallelWall(this.project, orient, value, lo, hi, snapMM);
-    y0 = snapLine('h', y0, x0, x1); y1 = snapLine('h', y1, x0, x1);
-    x0 = snapLine('v', x0, y0, y1); x1 = snapLine('v', x1, y0, y1);
-    if (x1 - x0 < 1 || y1 - y0 < 1) return { roomId: null };
+    // The corners snap within the same share of the room's shorter side, so none goes onto the room's own
+    // walls; a room larger than 2.5 snaps keeps the whole snap.
+    const snap = Math.min(snapMM, SMALL_ROOM_SNAP * Math.min(x1 - x0, y1 - y0));
     let topEdge = null;
     const ok = this._commit('addRectRoom', (p) => {
       let doc = p;
@@ -2241,7 +2283,7 @@ export class DocStore {
       ];
       const ids = [];
       for (const [a, b, orient] of segs) {
-        const r = addSegment(doc, a, b, { orient, kind: 'wall', snap: snapMM, sketchScale: p.sketchScale });
+        const r = addSegment(doc, a, b, { orient, kind: 'wall', snap, sketchScale: p.sketchScale });
         doc = withSplits(r.doc, r.splits, ids);
         if (!topEdge && r.edgeIds.length) topEdge = r.edgeIds[0];
         ids.push(...r.edgeIds);
@@ -2717,10 +2759,16 @@ function withSplits(doc, splits, idList) {
 }
 
 // Coordinate of the nearest parallel wall line within snapMM whose span overlaps [lo, hi]; else value.
-function snapToParallelWall(project, orient, value, lo, hi, snapMM) {
+// faces { thick(edge) → the wall's drawn thickness, reach } (optional): when no wall line is within
+// snapMM, a wall whose drawn band holds the value, or whose face is within faces.reach of it, is that
+// wall (a new wall there would overlap it). Zoomed in, a wall is wider than the snap, and a room drawn
+// from a corner as it is seen starts at the walls' faces, half a wall off their lines (2026-12-15); at the
+// usual zooms the snap reaches past the faces anyway.
+function snapToParallelWall(project, orient, value, lo, hi, snapMM, faces = null) {
   const nodeMap = new Map(project.nodes.map((n) => [n.id, n]));
   const key = orient === 'h' ? 'y' : 'x', other = orient === 'h' ? 'x' : 'y';
-  let best = value, bestD = snapMM;
+  let best = value, bestD = snapMM, hit = false;
+  let face = value, faceD = faces ? faces.reach : 0, faceHit = false;
   for (const e of project.edges) {
     if (e.orient !== orient) continue;
     const A = nodeMap.get(e.a), B = nodeMap.get(e.b);
@@ -2728,7 +2776,11 @@ function snapToParallelWall(project, orient, value, lo, hi, snapMM) {
     const s0 = Math.min(A[other], B[other]), s1 = Math.max(A[other], B[other]);
     if (s1 < lo || s0 > hi) continue;
     const d = Math.abs(c - value);
-    if (d <= bestD) { bestD = d; best = c; }
+    if (d <= bestD) { bestD = d; best = c; hit = true; }
+    if (faces) {
+      const df = d - faces.thick(e) / 2;
+      if (df <= faceD) { faceD = df; face = c; faceHit = true; }
+    }
   }
-  return best;
+  return hit ? best : faceHit ? face : value;
 }

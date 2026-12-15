@@ -56,7 +56,11 @@ const SHORT_TOUCH_PX = TAP_LIKE_PX;
 // A tap this close past a wall's face (finish included) is a tap on that wall even where a fixture stands
 // against it (at most a third of the fixture's depth, so the fixture itself stays tappable).
 const WALL_FACE_PX = 6;
-const MIN_RECT_MM = 300;
+// 실 추가: a drag shorter than this on the screen (from corner to corner) is a tap or a slip of the hand,
+// like a wall stroke under TAP_LIKE_PX. No size in mm is too small for a room (user 2026-12-15: there
+// are very small rooms; before, a side under 300 mm was refused): zoomed in, a 50 mm room is dragged as it
+// is, and any size can be typed in the panel that opens (also a side dragged flat).
+const RECT_MIN_PX = TAP_LIKE_PX;
 const AXIS_SNAP_DEG = 20;
 // While a wall is drawn, the stroke so far is straightened again at most this often (ms) to show the
 // diagonal colour and the '사선' pill when it would make a diagonal wall.
@@ -494,25 +498,24 @@ export class ToolController {
 
   _finishRect(g) {
     const p = g.points[0], q = g.points[g.points.length - 1];
-    const w = Math.abs(q.x - p.x), h = Math.abs(q.y - p.y);
-    if (w < MIN_RECT_MM || h < MIN_RECT_MM) {
+    if (Math.hypot(q.x - p.x, q.y - p.y) * this.ctx.view.scale < RECT_MIN_PX) {
       this.overlay = null;
-      this.ctx.toast('너무 작습니다. 조금 더 크게 끌어 주세요.', { type: 'warn' });
+      this.ctx.toast('조금 더 크게 끌어 주세요. 끌고 나서 가로·세로를 숫자로 넣으면 작은 방도 그 크기로 만들어집니다.', { type: 'warn' });
       return;
     }
     const rect = { a: p, b: q };
     this.ctx.panel.openRect(rect, (rw, rh, typed = {}) => {
       this.overlay = null;
-      // Keep the corner where the drag started; grow in the drag direction.
-      const x = q.x >= p.x ? p.x : p.x - rw;
-      const y = q.y >= p.y ? p.y : p.y - rh;
+      // Keep the corner where the drag started; grow in the drag direction (the engine grows a typed size
+      // away from that corner too).
+      const sx = q.x >= p.x ? 1 : -1, sy = q.y >= p.y ? 1 : -1;
       const store = this.ctx.store();
       let result = null;
       // Sizes typed on the numpad are real inner measurements: the engine stores them (exactly as
       // typed) in the same undo step as the walls.
       const measure = { w: !!typed.w, h: !!typed.h };
       const ok = this.ctx.command(() => {
-        result = store.addRectRoom(x, y, rw, rh, { snapMM: this.snapMM(), measure });
+        result = store.addRectRoom(p.x, p.y, sx * rw, sy * rh, { snapMM: this.snapMM(), measure });
       }, '실 추가');
       this.ctx.requestRender();
       if (ok && result && result.roomId) this.ctx.panel.openRoom(result.roomId);
