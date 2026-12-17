@@ -21,6 +21,8 @@
 // opts.paper is set (labels come from draw-labels.js, so '그림만' can leave them out and write the room names alone).
 // wallCutouts(project, derived) → polygons, like openingCutouts: the wall parts taken by fixtures put
 // into a wall (벽 속에 넣기), cleared white in every kind of output (also 그림만).
+// drawLights (ui/draw-lights.js, 조명 2026-12-18): the light symbols, part of the picture in every kind (also 그림만),
+// over the walls, fixtures, windows / doors and 구역 나누기 선, under the texts.
 //
 // 종류 (choices): 전체 도면 (dimension chains + labels), 외벽 표시 (choices.exterior, user 2026-10-25: "치수선
 // 표시 되면서 외벽 표시 된거랑. 치수선 표시되고 외벽 표시 안된거": 전체 도면 with the walls marked 외벽 by
@@ -73,6 +75,7 @@ export const paperDrawers = {
   drawFixtures: null,       // draw-fixtures.js
   drawOpenings: null,       // draw-openings.js
   drawMemo: null,           // memo-ui.js or core/memo.js
+  drawLights: null,         // draw-lights.js (조명)
   wallCutouts: null,        // (project, derived) → polygons (fixtures put into a wall)
 };
 
@@ -352,6 +355,7 @@ function paintPicture(ctx, project, derived, job) {
       callDrawer('drawFixtures', ctx, q.project, q.derived, q.opts);
       callDrawer('drawOpenings', ctx, q.project, q.derived, q.opts);
       drawPaperDividers(ctx, q.project, q.derived, q.opts, redWalls);
+      callDrawer('drawLights', ctx, q.project, q.derived, q.opts);
     }
   }
   ctx.restore();

@@ -11,15 +11,20 @@
 //   divider (구역 나누기) stroke -> store.addDivider(p, q, { snapMM }) (a dashed line, no wall)
 //   window / door (창 / 문)  drag a ghost onto a wall, or tap a wall (openings-ui.js OpeningTool)
 //   fixture (설비)     type chips + tap/drag to place (fixtures-ui.js FixtureTool, gets every gesture)
+//   light   (조명)     a tap puts a light exactly there; a tap on a light selects it ([지우기]), a drag on it moves it,
+//                      a drag elsewhere moves the view (lights-ui.js LightTool, gets every gesture, a tap on a room
+//                      name too: no name field)
 //   memo    (메모)     handwriting pen / eraser (memo-ui.js MemoTool, gets every gesture)
 //   eraser  (지우개)   rub or tap what should go: a touched wall as its whole straight wall, each touched
 //                      window / door / fixture / memo stroke / 구역 나누기 line; red preview while rubbing,
 //                      one undo step (eraser-ui.js EraserTool, gets every gesture; no panels, no names)
 // In EVERY tool a gesture with a pen's side button or eraser end held (g.erase, input.js; not reported by the
 // Galaxy Tab S9 FE, and not mentioned on screen) is the 지우개's rub (the EraserTool gets it; the tool stays).
-// In every tool except 설비, 메모 and 지우개 a tap opens the panel of what is under it: a room NAME (the room
-// panel with its name field open), a window/door, a fixture, a wall (length panel) or a room (room
-// panel), in that order. A window/door counts only on its symbol in the wall band (OpeningTool
+// In every tool except 설비, 조명, 메모 and 지우개 a tap opens the panel of what is under it: a room NAME (the room
+// panel with its name field open), a light (selected: its bar with [지우기]; not in 창 / 문, whose own taps put or
+// open a window / door), a window/door, a fixture, a wall (length panel) or a room (room panel), in that order; a
+// tap on no light unselects the selected one. In 선택 a drag that starts on a light moves it. A window/door counts
+// only on its symbol in the wall band (OpeningTool
 // .tapOnSymbol), so a tap just inside the room next to it still opens the wall's length panel (in the
 // 창 / 문 tools, and for drags, the wider reach stays). The length panel gets the tap point: the ▶ goes
 // to the room on the tapped side (panel.openEdge { at }). A fixture standing against a wall (a sink) does
@@ -35,7 +40,7 @@ import { wallThickness, finishBeside } from '../core/dims.js';
 import { normalizeFixture, fixtureBounds } from '../core/fixtures.js';
 import { straightenStroke } from '../core/sketch.js';
 
-export const TOOL_NAMES = ['wall', 'select', 'room', 'divider', 'window', 'door', 'fixture', 'memo', 'eraser'];
+export const TOOL_NAMES = ['wall', 'select', 'room', 'divider', 'window', 'door', 'fixture', 'light', 'memo', 'eraser'];
 
 // No tool hint line over the plan (tablet test 2026-10-29: "위쪽 문구 삭제"); how each tool works is in
 // 앱_사용방법.md. Nothing on screen mentions the S Pen side button any more: the Galaxy Tab S9 FE's Chrome
@@ -72,6 +77,7 @@ export class ToolController {
   //        openOpening(id, { at })  open the window/door panel (OpeningPanel.open; at = the tap point)
   //        openingPrefs             shared OpeningPrefs (the panel uses the same instance)
   //        fixtureTool, memoTool, eraserTool   FixtureTool / MemoTool / EraserTool (optional)
+  //        lightTool                LightTool (optional; 조명, and a light tapped or dragged in the other tools)
   //        tapExtra(world) -> bool  optional: a tap the editor handles first (e.g. a dimension in 보기)
   //        roomNameAt(world) -> roomId | null   optional: the room whose name text is under the point
   //        labelAt(screen) -> hit | null        optional (선택): the movable text under a screen point,
@@ -102,9 +108,10 @@ export class ToolController {
     }
   }
 
-  // The controller that takes every gesture in the current tool (설비, 메모, 지우개), or null.
+  // The controller that takes every gesture in the current tool (설비, 조명, 메모, 지우개), or null.
   _delegate() {
     if (this.tool === 'fixture') return this.ctx.fixtureTool || null;
+    if (this.tool === 'light') return this.ctx.lightTool || null;
     if (this.tool === 'memo') return this.ctx.memoTool || null;
     if (this.tool === 'eraser') return this.ctx.eraserTool || null;
     return null;
@@ -136,6 +143,7 @@ export class ToolController {
     }
     if (this.openings.cancel()) done = true;
     if (this.ctx.fixtureTool && this.ctx.fixtureTool.cancel()) done = true;
+    if (this.ctx.lightTool && this.ctx.lightTool.cancel()) done = true;
     if (this.ctx.memoTool && this.ctx.memoTool.cancel()) done = true;
     if (this.ctx.eraserTool && this.ctx.eraserTool.cancel()) done = true;
     if (this.ctx.panel.mode === 'rect') {
@@ -170,9 +178,9 @@ export class ToolController {
       // Right on a room name (and not on a resize handle): wait — a tap renames the room, a drag or
       // stroke goes to the tool as usual once it moves past the tap distance. The 지우개 takes every
       // gesture at once: a name is never erased, and a tap there erases what is under it (the preview
-      // shows it from the first point).
+      // shows it from the first point). So does the 조명 tool: a tap on a name puts a light there.
       const onHandle = d.handleAt && g.screen && g.screen.length && d.handleAt(g.screen[0]);
-      const nameRoom = onHandle || this.tool === 'eraser' ? null : this._roomNameAt(g.points[0], NAME_PAD_PX.exact);
+      const nameRoom = onHandle || this.tool === 'eraser' || this.tool === 'light' ? null : this._roomNameAt(g.points[0], NAME_PAD_PX.exact);
       if (nameRoom) {
         this.active = { kind: 'delegate', to: d, nameRoom, pending: true };
         return undefined;
@@ -197,12 +205,17 @@ export class ToolController {
     } else if (this.tool === 'select') {
       const node = this._nodeNear(start);
       const label = node ? null : this._labelAt(g.screen && g.screen[0]);
+      const lt = this.ctx.lightTool;
       if (node) {
         this.active = { kind: 'node', nodeId: node.id, dragging: false };
       } else if (label) {
         // A text (room name + H, window/door or fixture label, dimension number): a drag moves the
         // text only; a tap does what a tap does (a room name opens its name field).
         this.active = { kind: 'label', hit: label, dragging: false, move: null };
+      } else if (lt && lt.hitTest(start)) {
+        // A light (drawn over everything but the texts): a drag moves it, a tap selects it (lights-ui.js).
+        lt.onGestureStart(g);
+        this.active = { kind: 'delegate', to: lt };
       } else if (this.openings.tryStartDrag(g)) {
         // Corner drags keep priority; then a window or door under the pointer is dragged (a TAP is
         // decided by _tap, where a window/door counts only on its wall band).
@@ -394,8 +407,17 @@ export class ToolController {
     // the letters it wins over everything; a near miss counts only when no wall is under the finger
     // (zoomed far out, names cover the walls of small rooms).
     const named = this._roomNameAt(world, NAME_PAD_PX.exact);
+    const lt = this.ctx.lightTool;
+    const light = lt ? lt.hitTest(world) : null;
+    // A tap on no light unselects the selected one.
+    if (lt && !light) lt.select(null);
     if (named && !this._nameHidesOpening(named, world)) {
       panel.openRoom(named, { editName: true });
+      return;
+    }
+    // A light is drawn over the walls, windows / doors and fixtures: it wins over them.
+    if (light) {
+      lt.select(light.id);
       return;
     }
     // A window or door, then a fixture: they sit on or against walls, so they win over the wall —

@@ -89,6 +89,9 @@
 //    fixture, column or stair moves to the nearest free spot inside the room (findFreeSpot); window /
 //    door labels take a spot clear of the fixtures first (columns: never); a fixture label keeps
 //    to the part of its box not covered by another fixture. Columns are solid black: no text on them.
+//    Lights (조명, core/lights.js, user 2026-12-18) are obstacles the same way, by their symbol's box at its
+//    printed size (labelFixtureBoxes): a room name on one moves aside, the other labels keep off it where they can,
+//    a fixture label keeps to the part of its box no light covers; its whole symbol is a middle (fixtureCore).
 //  - Texts over lines on paper (user 2026-10-31, the same rule as 치수선 없이 in ui/render.js): a name
 //    (with its H) and a window / door label may lie over thin lines — a door's swing (arc and open leaf)
 //    and a fixture's outline — but never over a thick wall, another text, or a fixture's middle
@@ -130,6 +133,7 @@
 import { pointInPolygon, polygonCentroid } from './geom.js';
 import { wallPolygons, finishPolygons, planOuterBounds, wallThickness, boxOf, polygonBoxArea, innerCorners, finishBeside, uprightAngle, rotatedRect, rotatedRectParts } from './dims.js';
 import { hasGrayFill, normalizeFixture, fixtureBounds, isColumn, isStair, isPlainBox } from './fixtures.js';
+import { lightObstacles, LIGHT_STYLE } from './lights.js';
 
 export const labelHooks = { labelOf: null, fixtureLabel: null, openingAnchor: null, fixtureBox: null };
 
@@ -412,11 +416,23 @@ export function fixtureObstacles(project) {
 export const FIXTURE_CORE_INSET_MM = 2.5;
 const FIXTURE_CORE_MIN = 0.4;
 export function fixtureCore(f, worldPerPaperMM) {
+  // A light's symbol is small and all of it reads (core/lights.js): its whole box.
+  if (f && f.light) return { minX: f.minX, minY: f.minY, maxX: f.maxX, maxY: f.maxY, id: f.id, light: true };
   const g = FIXTURE_CORE_INSET_MM * (worldPerPaperMM > 0 ? worldPerPaperMM : 60);
   const w = f.maxX - f.minX, h = f.maxY - f.minY, cx = (f.minX + f.maxX) / 2, cy = (f.minY + f.maxY) / 2;
   const hx = Math.max(w / 2 - g, (FIXTURE_CORE_MIN * w) / 2), hy = Math.max(h / 2 - g, (FIXTURE_CORE_MIN * h) / 2);
   return { minX: cx - hx, minY: cy - hy, maxX: cx + hx, maxY: cy + hy, id: f.id };
 }
+// The text obstacles of the fixtures and the lights: the fixtures' boxes (fixtureObstacles) and the lights' symbols at
+// their size on paper at worldPerPaperMM world mm per paper mm (core/lights.js LIGHT_STYLE.paperMM). Without lights,
+// exactly fixtureObstacles. → [box]
+export function labelFixtureBoxes(project, worldPerPaperMM) {
+  const boxes = fixtureObstacles(project);
+  const wppm = worldPerPaperMM > 0 ? worldPerPaperMM : 60;
+  const lights = lightObstacles(project, LIGHT_STYLE.paperMM * wppm);
+  return lights.length ? boxes.concat(lights) : boxes;
+}
+
 // Where nothing clear is found, what a text pays per mm² over a fixture's outline band, against 1 (a room
 // name) or 4 (a window / door label) for its middle.
 const FIXTURE_OUTLINE_COST = 0.25;
@@ -1333,7 +1349,8 @@ export function isLabelMoved(project, key, measureId = null) {
 // opts: { fonts: { name, height, opening, fixture } (font units), worldPerUnit, worldPerPaperMM,
 //         measure(text, size, weight) → font units, include: { rooms, openings, fixtures },
 //         obstacles: [{ minX, minY, maxX, maxY }] world boxes opening labels avoid (dimensions),
-//         fixtureBoxes: obstacle boxes of the fixtures (default fixtureObstacles(project)),
+//         fixtureBoxes: obstacle boxes of the fixtures and the lights (default labelFixtureBoxes(project,
+//         worldPerPaperMM): the lights at their printed size),
 //         offsetWorldPerPaperMM: world mm per paper mm for the manual offsets (paper: the automatic
 //         print scale, also when the user picked another one; default worldPerPaperMM),
 //         nameObstacles: world boxes the names of rooms with a diagonal side keep clear of,
@@ -1387,8 +1404,8 @@ export function placeLabels(project, derived, opts = {}) {
   const nameObstacles = Array.isArray(opts.nameObstacles) ? opts.nameObstacles.filter(Boolean) : [];
   // Boxes (world mm) the labels should keep clear of, e.g. the printed dimension numbers and lines.
   const obstacles = Array.isArray(opts.obstacles) ? opts.obstacles.filter(Boolean) : [];
-  // Fixtures, columns and stairs: no text on them (columns are solid black).
-  const fixtureBoxes = Array.isArray(opts.fixtureBoxes) ? opts.fixtureBoxes : fixtureObstacles(project);
+  // Fixtures, columns and stairs: no text on them (columns are solid black); lights the same (labelFixtureBoxes).
+  const fixtureBoxes = Array.isArray(opts.fixtureBoxes) ? opts.fixtureBoxes : labelFixtureBoxes(project, wppm);
   // Thin lines (THIN_LINE_PAPER_MM): every 구역 나누기 선, and opts.thinLines (world segments [[p, q]] or
   // [{ a, b }]: the dimension extension lines on paper, ui/output.js).
   const nodeAt = new Map((project.nodes || []).map((nd) => [nd.id, nd]));
@@ -1478,6 +1495,22 @@ export function placeLabels(project, derived, opts = {}) {
     + cores.reduce((s, ob) => s + 4 * overlapArea(box, ob), 0)
     + fixtureTexts.reduce((s, l) => s + 2 * overlapArea(box, l.box, pad), 0);
 
+  // A light in one room never moves another room's name (user 2026-12-18): a name keeps off the lights in its own
+  // room (the smallest room around the light's middle) and in no room, not those of the other rooms. Without lights
+  // the lists are the same arrays.
+  const lightRoomOf = new Map();
+  if (fixtureBoxes.some((f) => f.light)) {
+    const byArea = derived.rooms.filter((x) => x && x.face && Array.isArray(x.face.points)).sort((a, b) => Math.abs(a.area || 0) - Math.abs(b.area || 0));
+    for (const f of fixtureBoxes) {
+      if (!f.light) continue;
+      const c = { x: (f.minX + f.maxX) / 2, y: (f.minY + f.maxY) / 2 };
+      const r = byArea.find((x) => pointInPolygon(c, x.face.points));
+      lightRoomOf.set(f.id, r ? r.roomId : null);
+    }
+  }
+  const otherRoomsLight = (f, dr) => !!f.light && lightRoomOf.get(f.id) != null && lightRoomOf.get(f.id) !== dr.roomId;
+  const forRoom = (list, dr) => (lightRoomOf.size && list.some((f) => otherRoomsLight(f, dr)) ? list.filter((f) => !otherRoomsLight(f, dr)) : list);
+
   if (include.rooms) for (const dr of derived.rooms) placeRoom(dr);
   if (include.openings) placeOpenings((project.openings || []).filter(Boolean));
   placed.push(...fixtureTexts);
@@ -1545,6 +1578,8 @@ export function placeLabels(project, derived, opts = {}) {
     if (!room || !room.name || !dr.labelPoint || !dr.face) return;
     const notRoom = !!room.notRoom;
     const key = `room:${dr.roomId}`;
+    // The fixtures and lights this name keeps off (not the lights of the other rooms).
+    const roomFixtures = forRoom(fixtureBoxes, dr);
     // base: the point a name moved by hand is measured from (the label point); p: where the name starts
     // out, the middle of the room's largest open part (roomNamePoint; user 2026-10-25: '베란다1' sat
     // against the end wall of its long strip).
@@ -1604,11 +1639,11 @@ export function placeLabels(project, derived, opts = {}) {
       const fit = (avoid.length && fitSlantedName(dr, room, notRoom, rot, baseSize, color, lines, p, { extra, clearOnly: true, fullOnly: true }))
         || fitSlantedName(dr, room, notRoom, rot, baseSize, color, lines, p);
       if (fit) { at = fit.at; lines.splice(0, lines.length, ...fit.lines); b = block(lines); }
-    } else if (!offsets[key] && fixtureBoxes.length) {
+    } else if (!offsets[key] && roomFixtures.length) {
       const box0 = aabb(p.x, p.y, b.w, b.h, rot);
-      if (fixtureBoxes.some((ob) => hits(box0, ob))) {
+      if (roomFixtures.some((ob) => hits(box0, ob))) {
         const bw = box0.maxX - box0.minX, bh = box0.maxY - box0.minY;
-        at = findFreeSpot(dr.face.points, bw, bh, p, nameFixtures, { margin: 80, step: Math.max(bh / 3, 0.5 * wppm) });
+        at = findFreeSpot(dr.face.points, bw, bh, p, forRoom(nameFixtures, dr), { margin: 80, step: Math.max(bh / 3, 0.5 * wppm) });
         // Over a fixture's label even so (a text over a text): smaller or wrapped where that is clear (off the
         // first spot of each of the room's window / door labels where it can; A2's 드레스룸 between two 옷장s,
         // its name over both '옷장 1500', and A4's 보일러실 over the '보일러').
@@ -1618,6 +1653,22 @@ export function placeLabels(project, derived, opts = {}) {
           if (fit) { at = fit.at; lines.splice(0, lines.length, ...fit.lines); b = block(lines); }
         }
       }
+    }
+    // Still over a light of this room (a small room, no spot clear of it at this size): smaller or wrapped where that
+    // is clear (the light and the name should both read; core/lights.js), off the first spot of each of the room's
+    // window / door labels where it can; then closer to the walls, then with H as small as the name, down to 60 %, as
+    // a narrow strip's name (a 1500 × 1800 화장실 at 1:100 with its light in the middle: above it at 60 %). None: it
+    // stays as before.
+    const ownLights = roomFixtures.filter((f) => f.light);
+    if (!offsets[key] && ownLights.length && obstacleCost(aabb(at.x, at.y, b.w, b.h, rot), ownLights) > LABEL_COST_EPS) {
+      const extra = avoid.length ? spotBoxes(avoid.map((g) => [g[0]])) : null;
+      let fit = null;
+      for (const o of [{}, { margin: 0.2 }, { margin: 0.2, tight: true }]) {
+        fit = (extra && fitSlantedName(dr, room, notRoom, rot, baseSize, color, lines, p, { ...o, extra, clearOnly: true }))
+          || fitSlantedName(dr, room, notRoom, rot, baseSize, color, lines, p, { ...o, clearOnly: true });
+        if (fit) break;
+      }
+      if (fit) { at = fit.at; lines.splice(0, lines.length, ...fit.lines); b = block(lines); cleared = true; }
     }
     // A rectangular room's block that takes every spot of a label: the nearest spot that does not,
     // inside the room's inner faces off the walls, clear of the fixtures. First the same
@@ -1634,7 +1685,7 @@ export function placeLabels(project, derived, opts = {}) {
       const box1 = aabb(at.x, at.y, b.w, b.h, rot);
       if (nameTakesLabelSpots(box1, { groups: avoid })) {
         const poly = roomInnerPolygon(dr, project, derived);
-        const keep = fixtureBoxes.concat(nameObstacles);
+        const keep = roomFixtures.concat(nameObstacles);
         const wide = nameAvoid(dr, LABEL_GAP_MM * wppm), near = avoid;
         const m = ROOM_NAME_WALL_CLEAR_MM * wppm, m2 = 0.2 * wppm;
         const part = roomOpenPart(dr, derived);
@@ -1698,7 +1749,8 @@ export function placeLabels(project, derived, opts = {}) {
     const poly = roomInnerPolygon(dr, project, derived);
     if (!poly) return null;
     const margin = (opt.margin != null ? opt.margin : ROOM_NAME_WALL_CLEAR_MM) * wppm;
-    const obst = nameFixtures.concat(nameObstacles, Array.isArray(opt.extra) ? opt.extra : []);
+    const obst = forRoom(nameFixtures, dr).concat(nameObstacles, Array.isArray(opt.extra) ? opt.extra : []);
+    const lightsHere = [...new Map(obst.filter((o) => o.light).map((o) => [o.id, o])).values()];
     const hLine = lines0.find((l) => l.color === LABEL_COLORS.height && /^H: /.test(l.text)) || null;
     const nameSets = [[room.name]];
     const wrapped = wrapName(room.name);
@@ -1717,12 +1769,45 @@ export function placeLabels(project, derived, opts = {}) {
       const bb = block(ls);
       const box0 = aabb(p.x, p.y, bb.w, bb.h, rot);
       const bw = box0.maxX - box0.minX, bh = box0.maxY - box0.minY;
-      const spot = findFreeSpot(poly, bw, bh, p, obst, { margin, step: Math.max(bh / 3, 0.5 * wppm), centre: true });
+      let spot = findFreeSpot(poly, bw, bh, p, obst, { margin, step: Math.max(bh / 3, 0.5 * wppm), centre: true });
+      if (spot.cost > LABEL_COST_EPS && lightsHere.length) {
+        const s2 = besideLights(poly, bw, bh, p, lightsHere, obst, margin);
+        if (s2) spot = { x: s2.x, y: s2.y, cost: 0 };
+      }
       if (!boxInPolygon(poly, spot, bw, bh, margin)) continue;
       if (spot.cost <= LABEL_COST_EPS) return { at: { x: spot.x, y: spot.y }, lines: ls, cost: 0 };
       if (!best || spot.cost < best.cost - LABEL_COST_EPS) best = { at: { x: spot.x, y: spot.y }, lines: ls, cost: spot.cost };
     }
     return opt.clearOnly ? null : best;
+  }
+
+  // The spots right beside a room's lights (above and below each, lined up with p or the light and kept inside
+  // the room across; left and right of it the same), 0.2 paper mm off it: findFreeSpot's grid (a third of the
+  // block's height) steps over the narrow band between a light and a wall, where a small room's name just fits (a
+  // 1500 × 1800 화장실 at 1:100 with its light in the middle: above it at 60 %, the band 0.6 paper mm taller than
+  // the block). → the clear one nearest p inside poly (margin), or null
+  function besideLights(poly, bw, bh, p, lightsHere, obst, margin) {
+    const gap = 0.2 * wppm;
+    const across = (c, axis, half) => {
+      const ex = scanExtent(poly, c, axis);
+      if (!ex) return c;
+      const lo = ex[0] + margin + half, hi = ex[1] - margin - half;
+      return lo > hi ? c : { ...c, [axis]: Math.min(hi, Math.max(lo, c[axis])) };
+    };
+    let best = null;
+    for (const L of lightsHere) {
+      const cx = (L.minX + L.maxX) / 2, cy = (L.minY + L.maxY) / 2;
+      const cands = [];
+      for (const y of [L.minY - gap - bh / 2, L.maxY + gap + bh / 2]) for (const x of [p.x, cx]) cands.push(across({ x, y }, 'x', bw / 2));
+      for (const x of [L.minX - gap - bw / 2, L.maxX + gap + bw / 2]) for (const y of [p.y, cy]) cands.push(across({ x, y }, 'y', bh / 2));
+      for (const c of cands) {
+        if (!boxInPolygon(poly, c, bw, bh, margin)) continue;
+        if (obstacleCost({ minX: c.x - bw / 2, minY: c.y - bh / 2, maxX: c.x + bw / 2, maxY: c.y + bh / 2 }, obst) > LABEL_COST_EPS) continue;
+        const d = Math.hypot(c.x - p.x, c.y - p.y);
+        if (!best || d < best.d - LABEL_TIE_MM) best = { x: c.x, y: c.y, d };
+      }
+    }
+    return best;
   }
 
   // What a room's name leaves free where it can (placeRoom): one spot at least of each window / door

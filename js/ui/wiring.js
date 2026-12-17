@@ -1,6 +1,6 @@
 // Joins the stage B/C/D packages that only know each other through hooks and registries:
 //   - core/labels.js labelHooks   (texts and anchors of window/door and fixture labels on paper)
-//   - ui/output.js paperDrawers   (openings, fixtures, 실 아님 spaces and the memo on paper)
+//   - ui/output.js paperDrawers   (openings, fixtures, 실 아님 spaces, lights and the memo on paper)
 //   - core/checks-full.js         (확인 완료 store commands; the exact span of each window/door)
 //   - core/labels.js              (texts moved by hand: moveLabel / resetLabel store commands)
 //   - core/rotate.js              (도면 돌리기 followers: 확인 완료 marks, moved texts at the new scale)
@@ -20,10 +20,11 @@ import { labelOf, displayName, placeOpening, nominalWidth, slidingLeaves } from 
 // fixtureWallCutouts (벽 속에 넣기) may or may not exist in the fixtures package; a missing named
 // import would stop the whole app from loading.
 import * as FX from '../core/fixtures.js';
-import { labelHooks, installLabelCommands, followMovedLabels, turnMovedRoomLabels, placeLabels, fixtureObstacles } from '../core/labels.js';
+import { labelHooks, installLabelCommands, followMovedLabels, turnMovedRoomLabels, placeLabels, labelFixtureBoxes } from '../core/labels.js';
 import { drawOpenings, doorSwing } from './draw-openings.js';
 import { drawFixtures, drawNotRoomSpaces } from './draw-fixtures.js';
 import { drawMemo } from './memo-ui.js';
+import { drawLights } from './draw-lights.js';
 import { registerPaperDrawers, notesForChoices, DEFAULT_CHOICES, printsMemo } from './output.js';
 
 // Where a window or door sits on its wall, for the checks (wider than its wall, overlapping): the
@@ -86,7 +87,7 @@ export function wirePackages() {
   // drawOpenings erases its own wall gap (white), so no opening cutouts are registered. Fixtures put
   // into a wall (벽 속에 넣기) cut the wall band like an opening: output.js clears these polygons white
   // right after the walls (also in 그림만), and the fixture is drawn over them.
-  registerPaperDrawers({ drawOpenings, drawFixtures, drawNotRoomSpaces, drawMemo, wallCutouts });
+  registerPaperDrawers({ drawOpenings, drawFixtures, drawNotRoomSpaces, drawMemo, drawLights, wallCutouts });
   // 도면 돌리기 (core/rotate.js), right after each turn of a state (the plan's, and lazily each snapshot
   // of the undo / redo history, turned about the same centre: `turn` is the rotationOf result used):
   //   - a 확인 완료 follows its item (keys hold directions and positions that a turn changes);
@@ -334,7 +335,7 @@ export function pushMovedApart(project, derived, scale) {
 // offsets at that scale), without placing the others: a moved text's box does not depend on them (a name at
 // its label point + offset at its fitted size; a window / door label at its opening + offset with its first
 // spot's size and turn; a fixture label at its box's centre + offset at its size in its box, the other
-// fixtures still counted). → [label] (moved, with box and key)
+// fixtures and the lights still counted, as placeLabels counts them: labelFixtureBoxes). → [label] (moved, with box and key)
 export function movedLabelBoxes(project, derived, scale) {
   const offs = (project && project.labelOffsets) || {};
   const opts = {
@@ -348,7 +349,7 @@ export function movedLabelBoxes(project, derived, scale) {
   if (rooms.length) out.push(...placeLabels(project, { ...derived, rooms }, { ...opts, include: { rooms: true, openings: false, fixtures: false } }));
   if (openings.length || fixtures.length) {
     out.push(...placeLabels({ ...project, openings, fixtures }, derived, {
-      ...opts, fixtureBoxes: fixtureObstacles(project), include: { rooms: false, openings: openings.length > 0, fixtures: fixtures.length > 0 },
+      ...opts, fixtureBoxes: labelFixtureBoxes(project, scale), include: { rooms: false, openings: openings.length > 0, fixtures: fixtures.length > 0 },
     }));
   }
   return out.filter((l) => l.moved && l.box && l.key);

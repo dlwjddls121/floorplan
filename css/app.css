@@ -300,12 +300,32 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
 .tool-soon, .tool-soon:active { color: var(--soon); background: transparent; cursor: default; min-height: 56px; }
 .tool-soon small { font-size: 10px; font-weight: 500; }
 .toolbar-sep { height: 1px; background: var(--line); margin: 4px 2px; }
-/* Nine tools since 지우개 (0.6.2): a short landscape tablet (Galaxy Tab: about 730 css px under the
-   system bars) still shows them all without scrolling the toolbar. */
-@media (max-height: 780px) {
+/* Ten tools since 조명 (2026-12-18; nine since 지우개, 0.6.2): a short landscape tablet (Galaxy Tab: about 655 css px
+   under the system bars, 60 of them the top bar) still shows them all without scrolling the toolbar. Measured
+   (2026-12-18, the toolbar under the 60 px top bar): the full sizes need 745 px (1317 × 823: 763 px there); up to
+   820 px high they stand closer together; up to 700 px they are smaller as well, 573 px (1316 × 655: 595 px there;
+   1366 × 768 PC, 657 px under Chrome's bars: 597); up to 620 px, and on a screen up to 700 px high while the update
+   banner (56 px) is shown, smaller again, about 516 px (1280 × 720 PC, 593 px under Chrome's bars: 533 px; the
+   tablet with the banner: 539 px; 800 × 600: 540 px). */
+@media (max-height: 820px) {
   .toolbar { gap: 4px; }
   .tool { min-height: 56px; }
   .toolbar-sep { margin: 2px 2px; }
+}
+@media (max-height: 700px) {
+  .toolbar { gap: 3px; }
+  .tool { min-height: 50px; font-size: 14px; }
+  .tool svg { width: 24px; height: 24px; }
+  body.has-update .toolbar { gap: 2px; padding-top: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  body.has-update .tool { min-height: 44px; }
+  body.has-update .tool svg { width: 22px; height: 22px; }
+  body.has-update .toolbar-sep { margin: 1px 2px; }
+}
+@media (max-height: 620px) {
+  .toolbar { gap: 2px; padding-top: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  .tool { min-height: 44px; }
+  .tool svg { width: 22px; height: 22px; }
+  .toolbar-sep { margin: 1px 2px; }
 }
 
 .canvas-wrap {

@@ -31,6 +31,7 @@ import { pointInPolygon } from '../core/geom.js';
 import { measureSideKey, hiddenDividers, hiddenSideValues } from '../core/rooms.js';
 import { resolvedKeys, residualCheckNow } from '../core/checkkeys.js';
 import { FIXTURE_STYLE, fixtureInnerLineMM } from './draw-fixtures.js';
+import { lightObstacles, LIGHT_STYLE } from '../core/lights.js';
 import { paperTextWidth } from './paperfont.js';
 
 const DEFAULTS = {
@@ -926,7 +927,10 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
   // Widths do not change with the zoom (text px are fixed): kept across frames (measureWidth). Paper: in
   // the output font, as drawTextLayout draws them.
   const measure = (text, px, weight = 'normal') => measureWidth(ctx, text, px, weight, paper);
-  const fixtures = fixtureObstacles(project);
+  // The lights (core/lights.js) are fixtures to the texts, by their symbol's size here: its fixed px on the screen, its
+  // printed size on paper (core/labels.js labelFixtureBoxes). Without lights, exactly the fixtures.
+  const lightBoxes = lightObstacles(project, paper ? LIGHT_STYLE.paperMM * o.paperText.gapWorldPerPaperMM : W(LIGHT_STYLE.screenPx));
+  const fixtures = lightBoxes.length ? fixtureObstacles(project).concat(lightBoxes) : fixtureObstacles(project);
   const columns = fixtures.filter((f) => f.column);
   const soft = fixtures.filter((f) => !f.column);
   // Paper: the fixtures' middles, which no text lies on (texts over lines, see PAPER_COSTS); the first spot of
@@ -960,6 +964,31 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
   };
   // Paper room names: off the whole fixtures first, with their middles and labels (PAPER_NAME_PASSES).
   const nameSoft = paper ? soft.concat(cores) : soft;
+  // A light in one room never moves another room's name (user 2026-12-18): a name and its H keep off the lights in
+  // their own room (roomAt, by the light's middle) and in no room, not those of the other rooms. Such a name gets its
+  // own copies of nameSoft and cores without them (only where another room has a light), kept in step with what
+  // addLabels adds to the shared lists later. Without lights: the shared lists, as before.
+  const nameViews = [];
+  let lightRoomOf = null;
+  // The test "a light of another room" for a room's name, or null where no other room has a light.
+  const otherRoomLight = (roomId) => {
+    if (!lightBoxes.length) return null;
+    if (!lightRoomOf) lightRoomOf = new Map(lightBoxes.map((b) => [b.id, roomAt({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 })]));
+    const other = (f) => !!f.light && lightRoomOf.get(f.id) != null && lightRoomOf.get(f.id) !== roomId;
+    return lightBoxes.some(other) ? other : null;
+  };
+  const nameViewOf = (roomId) => {
+    const other = otherRoomLight(roomId);
+    if (!other) return null;
+    const v = { soft: nameSoft.filter((f) => !other(f)), cores: cores ? cores.filter((f) => !other(f)) : null };
+    nameViews.push(v);
+    return v;
+  };
+  // The fixtures a room's name block is first kept off (its spot, below): the same without the other rooms' lights.
+  const nameFixturesOf = (roomId) => {
+    const other = otherRoomLight(roomId);
+    return other ? fixtures.filter((f) => !other(f)) : fixtures;
+  };
   let wallBoxes = [];
   // Diagonal walls by their real outline (poly; their bounding box would cover the rooms beside them).
   try { wallBoxes = wallPolygons(project, derived).map((w) => (w.orient === 'd' ? { ...w.box, poly: w.points } : { ...w.box, edgeId: w.edgeId, orient: w.orient })); } catch (_) { wallBoxes = []; }
@@ -1071,8 +1100,9 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
         const bw = c0.box.maxX - c0.box.minX, bh = c0.box.maxY - c0.box.minY;
         // Keep the whole name inside the room (the screen text is large next to a small room).
         let spot = keepInside(r.face.points, start, bw, bh, W(4) + 80);
-        if (fixtures.some((f) => boxesHit(boxAt(spot.x, spot.y, bw, bh), f))) {
-          spot = findFreeSpot(r.face.points, bw, bh, spot, fixtures, { margin: W(4), step: Math.max(bh / 3, W(4)) });
+        const roomFix = nameFixturesOf(r.roomId);
+        if (roomFix.some((f) => boxesHit(boxAt(spot.x, spot.y, bw, bh), f))) {
+          spot = findFreeSpot(r.face.points, bw, bh, spot, roomFix, { margin: W(4), step: Math.max(bh / 3, W(4)) });
         }
         // On every spot of one of this room's window / door labels over its opening, or (screen) on a door's
         // swing: the nearest spot of the same size that leaves one of them free, moved across the room's largest
@@ -1085,7 +1115,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
         if (nameTakesLabelSpots(boxAt(spot.x, spot.y, bw, bh), avoid)) {
           let poly = null;
           try { poly = roomInnerPolygon(r, project, derived); } catch (_) { poly = null; }
-          const keep = fixtures.concat(extra, avoid.obstacles);
+          const keep = roomFix.concat(extra, avoid.obstacles);
           const gw = paper ? o.paperText.gapWorldPerPaperMM : 0;
           const wide = nameAvoidOf(r, paper ? LABEL_GAP_MM * gw : W(3 * TEXT_GAP_PX)).groups, near = avoid.groups;
           const ms = poly ? (paper ? [0.8 * gw, 0.2 * gw] : [W(4)]) : [W(4) + 80];
@@ -1151,6 +1181,8 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
       }
       const id = `name:${r.roomId}`;
       const moved = !!(off && named);
+      const view = nameViewOf(r.roomId);
+      const nameCores = view ? view.cores : cores;
       add({
         id, kind: 'name', key: named ? key : null, refId: r.roomId, base, cands,
         // Paper: a name placed by hand goes with the other texts placed by hand, before the values,
@@ -1159,7 +1191,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
         // Paper: a name is never written onto a wall (the walls are hard; a name moved by hand stays put),
         // nor onto a fixture where any spot allows it, nor onto its middle (cores, notInside; PAPER_NAME_PASSES).
         mustShow: paper || o.forceShow === key, hard: paper && !moved ? columns.concat(extra, nameWalls) : columns.concat(extra),
-        soft: nameSoft, cores: paper && !moved ? cores : null, notInside: paper && !moved ? cores : null,
+        soft: view ? view.soft : nameSoft, cores: paper && !moved ? nameCores : null, notInside: paper && !moved ? nameCores : null,
         coreMax: paper && !moved ? coreMax : 0, fixtureRoom: paper && !moved && fixtureRoom(r.roomId),
         // Paper, no free spot: the least overlap among the spots off the walls (a name over a number
         // still reads; half of it in the black wall does not), and only when there is none, anywhere; of
@@ -1168,7 +1200,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
         fallback: paper && !moved ? (all) => {
           const off = all.filter((c) => c.box && !nameWalls.some((h) => obstacleHit(c.box, null, h)));
           // (The fixtures' middles; not their labels' first spots, round 4: in a tiny 현관 the name then went over a value.)
-          const clear = off.filter((c) => ![c.nameBox, c.hBox].some((m) => m && cores.some((f) => {
+          const clear = off.filter((c) => ![c.nameBox, c.hBox].some((m) => m && nameCores.some((f) => {
             const x = (m.minX + m.maxX) / 2, y = (m.minY + m.maxY) / 2;
             return f.core && x > f.minX && x < f.maxX && y > f.minY && y < f.maxY;
           })));
@@ -1188,7 +1220,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
           // The H of a name placed by hand stays with it (before the values).
           id: `h:${r.roomId}`, kind: 'height', refId: r.roomId, prio: moved ? (paper ? P.moved + 0.05 : P.moved) : P.height, sub: 0, ignore: id,
           cands: (chosen) => (chosen.has(id) ? [chosen.get(id)] : []),
-          mustShow: paper || o.forceShow === key, hard: columns.concat(extra), soft: fixSoft, boxOf: (c) => c.hBox,
+          mustShow: paper || o.forceShow === key, hard: columns.concat(extra), soft: view ? (paper ? view.cores : view.soft) : fixSoft, boxOf: (c) => c.hBox,
         });
       }
     }
@@ -1241,7 +1273,8 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
   }
 
   // A room with a diagonal side: for each size (this, 0.85, 0.7 of it) the spot nearest `base` (where
-  // the name starts out) where the name block lies inside the room, clear of its walls and the fixtures.
+  // the name starts out) where the name block lies inside the room, clear of its walls and the fixtures
+  // (not the other rooms' lights, nameFixturesOf).
   // → [cand]
   function slantedNameCands(r, base, scale, mk) {
     // The room inside its walls (each side's own wall and finish), 4 px in from them.
@@ -1254,7 +1287,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
       if (s < 0.5) break;
       const c0 = mk(s, base);
       const bw = c0.box.maxX - c0.box.minX, bh = c0.box.maxY - c0.box.minY;
-      const at = findFreeSpot(poly, bw, bh, base, fixtures, { margin, step: Math.max(bh / 3, W(4)) });
+      const at = findFreeSpot(poly, bw, bh, base, nameFixturesOf(r.roomId), { margin, step: Math.max(bh / 3, W(4)) });
       if (boxInPolygon(poly, at, bw, bh, margin)) out.push(mk(s, { x: at.x, y: at.y }));
     }
     return out;
@@ -1886,6 +1919,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
           const t = { minX: b0.minX - g, minY: b0.minY - g, maxX: b0.maxX + g, maxY: b0.maxY + g, text: true, of: l.refId };
           cores.push(t);
           nameSoft.push(t);
+          for (const v of nameViews) { if (v.cores) v.cores.push(t); v.soft.push(t); }
           // The spots the texts before it leave one of free (reserves, below): in its box with all its lines at 80 %
           // of its size or more, else at PAPER_FIXTURE_MIN_SHARE or more, else any.
           const size0 = c0.lines && c0.lines[0] ? c0.lines[0].size : LP.fixture, n0 = (c0.lines || []).length;

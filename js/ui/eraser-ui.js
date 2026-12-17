@@ -3,7 +3,7 @@
 //
 // Rub (or tap) what should go. While the pen / finger is down everything that will be erased is drawn red:
 // a touched wall as its whole straight wall (with the windows / doors in it, which cannot stay without
-// it), each touched window, door, fixture, memo stroke and 구역 나누기 line. When it lifts, exactly that is
+// it), each touched window, door, fixture, light (조명), memo stroke and 구역 나누기 line. When it lifts, exactly that is
 // erased as ONE undo step (store.eraseItems) and a toast says what went. What one eraser position touches
 // is decided by core/erase.js: what is under the eraser's centre (walls, windows / doors, fixtures, memo
 // ink), thin lines close by on the floor, and a rub keeps to what it is rubbing while it wobbles a few px
@@ -24,6 +24,8 @@ import { validMemo } from '../core/memo.js';
 import { edgeThickness } from './render.js';
 import { drawFixtures } from './draw-fixtures.js';
 import { memoLinePx } from './memo-ui.js';
+import { drawLightSymbol, lightPx } from './draw-lights.js';
+import { lightsOf } from '../core/lights.js';
 import { COLORS } from './theme.js';
 import { waitingValuesText } from './panel.js';
 
@@ -72,7 +74,7 @@ export class EraserTool {
     }
     this.active = {
       index, project: store.project,
-      touched: { wallIds: new Set(), dividerIds: new Set(), openingIds: new Set(), fixtureIds: new Set(), memoIds: new Set() },
+      touched: { wallIds: new Set(), dividerIds: new Set(), openingIds: new Set(), fixtureIds: new Set(), memoIds: new Set(), lightIds: new Set() },
       prev: null, done: 0, last: null, plan: null, drawCache: {},
     };
     this._rub(g);
@@ -174,7 +176,7 @@ export class EraserTool {
 }
 
 function touchCount(t) {
-  return t.wallIds.size + t.dividerIds.size + t.openingIds.size + t.fixtureIds.size + t.memoIds.size;
+  return t.wallIds.size + t.dividerIds.size + t.openingIds.size + t.fixtureIds.size + t.memoIds.size + (t.lightIds ? t.lightIds.size : 0);
 }
 
 // '벽 2줄, 창 1개를 지웠습니다. 잘못 지웠으면 ↶를 누르세요.' (after store.eraseItems(plan)); when values
@@ -188,6 +190,7 @@ export function eraseToastText(plan, store) {
   if (c.windows) parts.push(`창 ${c.windows}개`);
   if (c.doors) parts.push(`문 ${c.doors}개`);
   if (c.fixtures) parts.push(`설비 ${c.fixtures}개`);
+  if (c.lights) parts.push(`조명 ${c.lights}개`);
   if (c.memo) parts.push('메모');
   if (!parts.length) parts.push('선택한 것');
   const last = parts[parts.length - 1];
@@ -349,6 +352,15 @@ export function drawErasePreview(ctx, project, derived, plan, opts, cache = {}) 
     ctx.strokeStyle = ERASE_STYLE.line;
     ctx.lineWidth = 2.5;
     ctx.stroke();
+  }
+  // Lights: the symbol again in red, at its screen size.
+  const lightIds = new Set(plan.lightIds || []);
+  if (lightIds.size) {
+    const { d, line } = lightPx({ paper: null });
+    for (const L of lightsOf(project)) {
+      if (!lightIds.has(L.id)) continue;
+      drawLightSymbol(ctx, toPx(L), d + 2, line + 1, { color: ERASE_STYLE.line, fill: ERASE_STYLE.item });
+    }
   }
   // Memo strokes: drawn again in red, a little wider.
   const memoIds = new Set(plan.memoIds || []);

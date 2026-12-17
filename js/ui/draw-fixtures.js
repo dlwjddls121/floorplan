@@ -33,6 +33,8 @@ import { pointInPolygon } from '../core/geom.js';
 import {
   fixtureInnerLineShown, fixtureTextFit, fixtureInnerTextInset, fixtureTextArea, fixtureInnerLineDrawn, fixtureObstacles,
 } from '../core/labels.js';
+import { lightObstacles } from '../core/lights.js';
+import { lightWorldDiameter } from './draw-lights.js';
 
 const PT_MM = 25.4 / 72;
 // How much wider than measured the drawing takes a label when it decides on the inner outline (see
@@ -395,8 +397,9 @@ export function drawFixtures(ctx, project, derived, opts) {
   const sz = sizes(opts);
   const o = optionsOf(opts);
   // The boxes of all fixtures: where one covers part of another, that one's label keeps to the free
-  // part (core/labels.js fixtureTextArea), and so does the rule for its inner outline.
-  const boxes = FIXTURE_STYLE.innerLine ? fixtureObstacles(project) : null;
+  // part (core/labels.js fixtureTextArea), and so does the rule for its inner outline. The lights too, at
+  // their size in this drawing (as the labels count them: core/labels.js labelFixtureBoxes, ui/render.js).
+  const boxes = FIXTURE_STYLE.innerLine ? fixtureObstacles(project).concat(lightObstacles(project, lightWorldDiameter(opts))) : null;
   const k = opts.pxPerMM > 0 ? opts.pxPerMM : 0;
   ctx.save();
   for (const raw of list) {

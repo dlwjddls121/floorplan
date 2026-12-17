@@ -1,9 +1,9 @@
 /* Stage B package "fixtures + info + memo": 설비 chip bar and panel, 메모 bar, 세대 정보 form.
    Builds on app.css (.btn, .chip, .field, .numpad, .dialog*). Linked after app.css. */
 
-/* ---- floating tool bars over the canvas (설비 types, 메모 modes) ---------------------------- */
+/* ---- floating tool bars over the canvas (설비 types, 메모 modes, the selected 조명) ------------- */
 
-.fx-bar, .memo-bar {
+.fx-bar, .memo-bar, .light-bar {
   position: absolute;
   top: 8px;                  /* main.js _placeToolBars: here, left of the canvas buttons, or under them */
   left: 10px;
@@ -21,7 +21,7 @@
   touch-action: manipulation;
   pointer-events: auto;
 }
-.fx-bar-label, .memo-bar-label {
+.fx-bar-label, .memo-bar-label, .light-bar-label {
   font-size: 14px;
   font-weight: 700;
   color: var(--muted);

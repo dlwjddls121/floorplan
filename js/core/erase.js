@@ -2,7 +2,7 @@
 // 지워지는 기능", "그냥 닿는 벽은 그 벽(일직선)은 다 없어지게 해줘", "딱 닿는것만 지워져야돼", "닿는 벽면, 닿는
 // 창문 등"). Pure functions + a DocStore mixin; the tool itself is ui/eraser-ui.js.
 //
-//   eraserIndex(project, derived, { memo })   geometry of everything erasable, built once per gesture
+//   eraserIndex(project, derived, { memo })   geometry of everything erasable, built once per gesture (lights too)
 //   eraserSizes(scale)                        the screen sizes below in world mm at a zoom
 //   eraserTouch(index, p, sizes, prev)        what ONE eraser position touches (rule below)
 //   touchAlong(index, points, sizes)          everything a whole path touches, as rubbing it would
@@ -15,6 +15,8 @@
 // applies counts, so rubbing one thing never takes its neighbour as well:
 //   1. a memo stroke whose ink is under p (+ LINE_ON_PX; memo is drawn over everything; never while the
 //      memo is hidden);
+//   1b. else a light (조명, lights.js) whose symbol (+ LIGHT_PAD_PX) is under p: the nearest one; not what lies
+//      under it (it is drawn over the walls, windows / doors and fixtures);
 //   2. else a window / door whose symbol — the cut it makes in the wall band, finish included, + SYMBOL_PAD
 //      px — is under p: the opening, not its wall;
 //   3. else a fixture (any type: free, against a wall, in a wall, 기둥, 계단) under p: not the wall behind;
@@ -37,6 +39,7 @@ import { placeOpening, slidingLeaves, wallThickness } from './openings.js';
 import { normalizeFixture, fixtureBounds } from './fixtures.js';
 import { validMemo, distanceToStroke, memoPaperWidth, WORLD_PER_PAPER_MM, isMemoHidden } from './memo.js';
 import { finishBeside } from './dims.js';
+import { lightsOf, LIGHT_STYLE } from './lights.js';
 
 export const ERASER_PX = 14;                      // eraser radius on screen (as the 메모 eraser): memo on the floor
 export const WALL_PAD_PX = 4;                     // a wall's band: its drawn faces + this
@@ -47,6 +50,7 @@ export const AREA_REACH_PX = 4;                   // a window / door cut, a fixt
 export const STICK_PX = 6;                        // a rub keeps to what it touched while this close to it
 export const TIE_PX = 0.5;                        // centre lines this close count as equally near (a corner)
 export const SAMPLE_PX = 2;                       // the eraser path is tested every SAMPLE_PX px
+export const LIGHT_PAD_PX = 2;                    // a light: its symbol (LIGHT_STYLE.screenPx) + this
 
 // Two diagonal edges continue one straight wall when their drawn (sketch) directions agree within 1° and
 // the solved ones within 5° (rooms.js straightDiagonal); h / v edges when they are the same axis.
@@ -141,11 +145,11 @@ export function straightRun(project, edgeId, ix = null) {
 
 // ---- the plan of one gesture -------------------------------------------------------------------------
 
-// touched: { wallIds, dividerIds, openingIds, fixtureIds, memoIds } (iterables of what the eraser touched).
-// → { edgeIds, wallRuns: [[edgeId]], dividerRuns: [[edgeId]], openingIds, fixtureIds, memoIds, counts, empty }
+// touched: { wallIds, dividerIds, openingIds, fixtureIds, memoIds, lightIds } (iterables of what the eraser touched).
+// → { edgeIds, wallRuns: [[edgeId]], dividerRuns: [[edgeId]], openingIds, fixtureIds, memoIds, lightIds, counts, empty }
 //   Every touched wall becomes its straight wall; a window / door in an erased wall goes with it (it cannot
 //   stay without its wall). Ids that no longer exist are left out.
-//   counts: { walls (straight walls), dividers (lines), windows, doors, fixtures, memo }
+//   counts: { walls (straight walls), dividers (lines), windows, doors, fixtures, memo, lights }
 export function erasePlan(project, touched = {}) {
   const g = graphIndex(project);
   const edgeIds = new Set();
@@ -168,6 +172,8 @@ export function erasePlan(project, touched = {}) {
   const fixtureIds = (project.fixtures || []).filter((f) => f && fixSet.has(f.id)).map((f) => f.id);
   const memoSet = new Set(touched.memoIds || []);
   const memoIds = (project.memo || []).filter((s) => s && memoSet.has(s.id)).map((s) => s.id);
+  const lightSet = new Set(touched.lightIds || []);
+  const lightIds = lightsOf(project).filter((L) => lightSet.has(L.id)).map((L) => L.id);
   const counts = {
     walls: wallRuns.length,
     dividers: dividerRuns.length,
@@ -175,11 +181,12 @@ export function erasePlan(project, touched = {}) {
     doors: openings.filter((o) => o.kind === 'door').length,
     fixtures: fixtureIds.length,
     memo: memoIds.length,
+    lights: lightIds.length,
   };
   return {
     edgeIds: [...edgeIds], wallRuns, dividerRuns,
-    openingIds: openings.map((o) => o.id), fixtureIds, memoIds, counts,
-    empty: !edgeIds.size && !openings.length && !fixtureIds.length && !memoIds.length,
+    openingIds: openings.map((o) => o.id), fixtureIds, memoIds, lightIds, counts,
+    empty: !edgeIds.size && !openings.length && !fixtureIds.length && !memoIds.length && !lightIds.length,
   };
 }
 
@@ -199,6 +206,7 @@ export function eraserSizes(scale) {
     stick: STICK_PX * k,
     tie: TIE_PX * k,
     step: SAMPLE_PX * k,
+    light: (LIGHT_STYLE.screenPx / 2 + LIGHT_PAD_PX) * k,
   };
 }
 
@@ -298,11 +306,13 @@ export function eraserIndex(project, derived, { memo = null } = {}) {
   // Memo strokes, unless hidden.
   const showMemo = memo == null ? !isMemoHidden(project) : !!memo;
   const memoItems = showMemo ? validMemo(project.memo).map((s) => ({ id: s.id, stroke: s, half: (memoPaperWidth(s) * WORLD_PER_PAPER_MM) / 2, box: boxOf(s.points) })) : [];
+  // Lights: their centre (the symbol keeps its screen size: eraserSizes light).
+  const lights = lightsOf(project).map((L) => ({ id: L.id, x: L.x, y: L.y }));
   const byId = (list) => new Map(list.map((x) => [x.id, x]));
   return {
-    walls, zones, dividers, openings, fixtures, memo: memoItems,
+    walls, zones, dividers, openings, fixtures, memo: memoItems, lights,
     wallById: byId(walls), dividerById: byId(dividers), openingById: byId(openings),
-    fixtureById: byId(fixtures), memoById: byId(memoItems),
+    fixtureById: byId(fixtures), memoById: byId(memoItems), lightById: byId(lights),
   };
 }
 
@@ -399,10 +409,11 @@ function nearTouched(ix, t, p, s) {
   for (const id of t.fixtureIds) { const f = ix.fixtureById.get(id); if (f && boxDist(p, f) <= s.areaReach + k) return true; }
   for (const id of t.memoIds) { const m = ix.memoById.get(id); if (m && memoDist(m, p, s.radius + m.half + k) <= s.radius + m.half + k) return true; }
   for (const id of t.dividerIds) { const d = ix.dividerById.get(id); if (d && segDist(p, d.P, d.Q) <= s.lineReach + k) return true; }
+  for (const id of t.lightIds || []) { const L = ix.lightById && ix.lightById.get(id); if (L && hyp(p.x - L.x, p.y - L.y) <= s.light + k) return true; }
   return false;
 }
 
-const isEmpty = (t) => !t || !(t.wallIds.length + t.openingIds.length + t.fixtureIds.length + t.memoIds.length + t.dividerIds.length);
+const isEmpty = (t) => !t || !(t.wallIds.length + t.openingIds.length + t.fixtureIds.length + t.memoIds.length + t.dividerIds.length + (t.lightIds || []).length);
 
 // Is `s` (mm from the wall's node a) inside a window / door cut of wall w (with the symbol's pad)?
 function inCut(w, s, sizes) {
@@ -460,22 +471,31 @@ function wallsUnder(ix, p, s, prevWalls) {
 // What the eraser touches with its centre at p (see the rule at the top). sizes: eraserSizes(scale).
 // prev (optional): what the previous position of the same rub touched (this function's result); a rub
 // keeps to it while p stays within STICK of it (and keeps the wall it is on through a corner or T).
-// → { memoIds, openingIds, fixtureIds, wallIds, dividerIds } (arrays)
+// → { memoIds, openingIds, fixtureIds, wallIds, dividerIds, lightIds } (arrays)
 export function eraserTouch(ix, p, sizes, prev = null) {
-  const none = { memoIds: [], openingIds: [], fixtureIds: [], wallIds: [], dividerIds: [] };
+  const none = { memoIds: [], openingIds: [], fixtureIds: [], wallIds: [], dividerIds: [], lightIds: [] };
   if (!p || !isNum(p.x) || !isNum(p.y)) return none;
   if (!isEmpty(prev) && nearTouched(ix, prev, p, sizes)) {
-    return { memoIds: [...prev.memoIds], openingIds: [...prev.openingIds], fixtureIds: [...prev.fixtureIds], wallIds: [...prev.wallIds], dividerIds: [...prev.dividerIds] };
+    return { memoIds: [...prev.memoIds], openingIds: [...prev.openingIds], fixtureIds: [...prev.fixtureIds], wallIds: [...prev.wallIds], dividerIds: [...prev.dividerIds], lightIds: [...(prev.lightIds || [])] };
   }
   return touchAt(ix, p, sizes, prev ? new Set(prev.wallIds) : null);
 }
 
 // Rules 1–5 for one position (no stickiness except the corner's). prevWalls: Set | null.
 function touchAt(ix, p, sizes, prevWalls) {
-  const out = { memoIds: [], openingIds: [], fixtureIds: [], wallIds: [], dividerIds: [] };
+  const out = { memoIds: [], openingIds: [], fixtureIds: [], wallIds: [], dividerIds: [], lightIds: [] };
   // 1. A memo stroke's ink under the centre.
   for (const m of ix.memo) if (memoDist(m, p, sizes.lineOn + m.half) <= sizes.lineOn + m.half) out.memoIds.push(m.id);
   if (out.memoIds.length) return out;
+  // 1b. A light's symbol under the centre: the nearest one.
+  if (ix.lights && ix.lights.length && sizes.light > 0) {
+    let best = null, bd = Infinity;
+    for (const L of ix.lights) {
+      const d = hyp(p.x - L.x, p.y - L.y);
+      if (d <= sizes.light && d <= bd) { best = L; bd = d; }
+    }
+    if (best) { out.lightIds.push(best.id); return out; }
+  }
   // 2. A window / door symbol under the centre.
   for (const o of ix.openings) if (onSymbol(o, p, sizes)) out.openingIds.push(o.id);
   if (out.openingIds.length) return out;
@@ -509,9 +529,9 @@ export function samplePath(a, b, step, skipFirst = false) {
 }
 
 // Everything a whole eraser path (world points) touches, as rubbing it would (pure; for tests and the
-// tool). → { wallIds, dividerIds, openingIds, fixtureIds, memoIds } (Sets)
+// tool). → { wallIds, dividerIds, openingIds, fixtureIds, memoIds, lightIds } (Sets)
 export function touchAlong(ix, points, sizes) {
-  const t = { wallIds: new Set(), dividerIds: new Set(), openingIds: new Set(), fixtureIds: new Set(), memoIds: new Set() };
+  const t = { wallIds: new Set(), dividerIds: new Set(), openingIds: new Set(), fixtureIds: new Set(), memoIds: new Set(), lightIds: new Set() };
   let prev = null, last = null;
   for (const q of points || []) {
     for (const p of samplePath(last, q, sizes.step, last != null)) {
@@ -524,7 +544,10 @@ export function touchAlong(ix, points, sizes) {
 }
 
 export function addTouch(t, h) {
-  for (const k of ['wallIds', 'dividerIds', 'openingIds', 'fixtureIds', 'memoIds']) for (const id of h[k]) t[k].add(id);
+  for (const k of ['wallIds', 'dividerIds', 'openingIds', 'fixtureIds', 'memoIds', 'lightIds']) {
+    if (!h[k] || !t[k]) continue;
+    for (const id of h[k]) t[k].add(id);
+  }
 }
 
 // ---- walls merged by a removal -----------------------------------------------------------------------
@@ -627,8 +650,8 @@ function mergedKey(key, map) {
 // ---- store command -----------------------------------------------------------------------------------
 
 // Adds eraseItems and setRoomAfterErase to DocStore.prototype.
-//   eraseItems({ edgeIds, openingIds, fixtureIds, memoIds }) removes exactly these walls / 구역 나누기 lines
-//   (pass erasePlan's edgeIds: the straight walls), windows / doors, fixtures and memo strokes in ONE
+//   eraseItems({ edgeIds, openingIds, fixtureIds, memoIds, lightIds }) removes exactly these walls / 구역 나누기 lines
+//   (pass erasePlan's edgeIds: the straight walls), windows / doors, fixtures, memo strokes and lights in ONE
 //   undo step, with the consequences of the single deletes: a window / door on an erased wall goes with
 //   it; a fixture standing against an erased wall stays where it is, free; rooms merge or vanish (their
 //   names wait in detachedRooms and come back with the room); the values of the erased walls go with
@@ -639,7 +662,8 @@ function mergedKey(key, map) {
 //   waits or comes back when a wall is drawn there again (store.lastDropped; ↶ gives them back with the
 //   wall). Values of the walls that stay are kept exactly as with [벽 지우기] (user 2026-10-17 "지운 벽만
 //   사라지고 나머지 사이즈는 유지"): on their side, else waiting until the side is drawn again (§7.7). 확인필요 flags of erased walls go. Nothing to erase → false, no undo step.
-//   store.lastErased = { edgeIds, openingIds, fixtureIds, memoIds } — what really went.
+//   store.lastErased = { edgeIds, openingIds, fixtureIds, memoIds, lightIds } — what really went. The last light
+//   erased takes the household's `lights` field away (lights.js: as a household that never had one).
 export function installErase(DocStore) {
   const proto = DocStore.prototype;
   proto.eraseItems = function eraseItems(items = {}) {
@@ -647,6 +671,7 @@ export function installErase(DocStore) {
     const openSet = new Set(items.openingIds || []);
     const fixSet = new Set(items.fixtureIds || []);
     const memoSet = new Set(items.memoIds || []);
+    const lightSet = new Set(items.lightIds || []);
     const before = this.project;
     const edgesGone = (before.edges || []).filter((e) => edgeSet.has(e.id)).map((e) => e.id);
     // The values of the walls that go (model.js; read on the plan before the erase).
@@ -657,17 +682,24 @@ export function installErase(DocStore) {
       const edges = (p.edges || []).filter((e) => edgeSet.has(e.id)).map((e) => e.id);
       const openings = (p.openings || []).filter((o) => !openSet.has(o.id) && !edgeSet.has(o.edge));
       const memo = (p.memo || []).filter((s) => !memoSet.has(s.id));
+      const lightsLeft = (p.lights || []).filter((L) => !(L && lightSet.has(L.id)));
       if (!edges.length && openings.length === (p.openings || []).length
-        && !(p.fixtures || []).some((f) => fixSet.has(f.id)) && memo.length === (p.memo || []).length) return null;
+        && !(p.fixtures || []).some((f) => fixSet.has(f.id)) && memo.length === (p.memo || []).length
+        && lightsLeft.length === (p.lights || []).length) return null;
       // The walls left whole by the removal keep their 확인필요 flags and their fixtures (carryMerged);
       // the values of the erased walls go with them (reported in lastDropped).
       const doc = edges.length ? this._dropWallValues(p, carryMerged(p, removeEdges(p, edges), edges), edges, own) : p;
       const fixtures = (doc.fixtures || []).filter((f) => !fixSet.has(f.id));
       const ids = new Set((doc.edges || []).map((e) => e.id));
-      return {
+      const next = {
         ...doc, openings, fixtures, memo,
         wallChecks: (doc.wallChecks || []).filter((w) => ids.has(w.edge)),
       };
+      if (Array.isArray(p.lights)) {
+        if (lightsLeft.length) next.lights = lightsLeft;
+        else delete next.lights;
+      }
+      return next;
     }, { rederive: edgesGone.length > 0, detail: { edgeIds: edgesGone } });
     const after = this.project;
     const gone = (list, next) => {
@@ -679,7 +711,8 @@ export function installErase(DocStore) {
       openingIds: gone(before.openings, after.openings),
       fixtureIds: gone(before.fixtures, after.fixtures),
       memoIds: gone(before.memo, after.memo),
-    } : { edgeIds: [], openingIds: [], fixtureIds: [], memoIds: [] };
+      lightIds: gone(before.lights, after.lights),
+    } : { edgeIds: [], openingIds: [], fixtureIds: [], memoIds: [], lightIds: [] };
     this._erasedState = ok ? this._state : null;
     return ok;
   };

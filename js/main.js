@@ -29,6 +29,8 @@ import { FixtureTool } from './ui/fixtures-ui.js';
 import { drawFixtures, drawNotRoomSpaces } from './ui/draw-fixtures.js';
 import { MemoTool, drawMemo } from './ui/memo-ui.js';
 import { EraserTool } from './ui/eraser-ui.js';
+import { LightTool } from './ui/lights-ui.js';
+import { drawLights } from './ui/draw-lights.js';
 import { openInfoForm, SURVEYOR_KEY } from './ui/info-form.js';
 import { ChecksPanel, countForBadge } from './ui/checks-ui.js';
 import { drawDimensions, layoutDimensions, dimDragTarget } from './ui/draw-dims.js';
@@ -239,6 +241,19 @@ class Editor {
       overlayHost: this.wrap,
     });
 
+    // 조명: a tap puts a light there; a tap on one selects it (its bar: [지우기]), a drag moves it.
+    this.lightTool = new LightTool({
+      store: () => this.store,
+      view: this.view,
+      command,
+      toast,
+      requestRender,
+      overlayHost: this.wrap,
+      onBar: () => this._placeToolBars(),
+      // A light selected: the bottom panels close (their Delete / [지우기] belong to their own item).
+      beforeSelect: () => this.closePanels(),
+    });
+
     // 지우개: rub what should go (red preview, one undo step, its own toast).
     this.eraserTool = new EraserTool({
       store: () => this.store,
@@ -284,6 +299,7 @@ class Editor {
       fixtureTool: this.fixtureTool,
       memoTool: this.memoTool,
       eraserTool: this.eraserTool,
+      lightTool: this.lightTool,
       tapExtra: (world) => this._tapDimension(world),
       roomNameAt: (world, padPx) => this.roomNameAt(world, padPx),
       closePanels: () => this.closePanels(),
@@ -854,7 +870,7 @@ class Editor {
     const btns = this.wrap.querySelector('.view-btns');
     const b = btns && btns.offsetHeight ? btns.getBoundingClientRect() : null;
     const chipTopLeft = this.wrap.clientWidth <= PEN_CHIP_TOP_LEFT_PX;
-    for (const bar of this.wrap.querySelectorAll('.fx-bar, .memo-bar')) {
+    for (const bar of this.wrap.querySelectorAll('.fx-bar, .memo-bar, .light-bar')) {
       bar.style.top = '8px';
       if (!b || bar.hidden || !bar.offsetHeight) continue;
       const r = bar.getBoundingClientRect();
@@ -872,7 +888,7 @@ class Editor {
     if (!host) return;
     if (!this.isOpen) { host.style.top = ''; return; }
     let bottom = 0;
-    for (const el of this.wrap.querySelectorAll('.view-btns, .fx-bar, .memo-bar')) {
+    for (const el of this.wrap.querySelectorAll('.view-btns, .fx-bar, .memo-bar, .light-bar')) {
       if (el.hidden || !el.offsetHeight) continue;
       bottom = Math.max(bottom, el.getBoundingClientRect().bottom);
     }
@@ -1323,7 +1339,7 @@ class Editor {
     const ph = !withPanel || panel.hidden ? 0 : panel.offsetHeight;
     let top = 0;
     const wrapTop = this.wrap.getBoundingClientRect().top;
-    for (const bar of this.wrap.querySelectorAll('.view-btns, .fx-bar, .memo-bar')) {
+    for (const bar of this.wrap.querySelectorAll('.view-btns, .fx-bar, .memo-bar, .light-bar')) {
       if (bar.hidden || !bar.offsetHeight) continue;
       top = Math.max(top, bar.getBoundingClientRect().bottom - wrapTop);
     }
@@ -1336,7 +1352,7 @@ class Editor {
   overlayRects() {
     const wrapRect = $('#plan').getBoundingClientRect();   // canvas CSS px
     const out = [];
-    for (const el of this.wrap.querySelectorAll('#penChip, .view-btns, .fx-bar, .memo-bar, #panel')) {
+    for (const el of this.wrap.querySelectorAll('#penChip, .view-btns, .fx-bar, .memo-bar, .light-bar, #panel')) {
       if (el.hidden || !el.offsetHeight) continue;
       const r = el.getBoundingClientRect();
       out.push({ x: r.left - wrapRect.left, y: r.top - wrapRect.top, w: r.width, h: r.height });
@@ -1606,6 +1622,8 @@ class Editor {
     // PanelController has just taken the shared bottom panel over: forget the window/door panel
     // without touching the DOM (FixturePanel notices this by itself).
     if (this.panel.isOpen && this.openingPanel.isOpen) this.openingPanel.detach();
+    // A bottom panel opened: the light selected before is no longer (one thing selected at a time).
+    if (this.lightTool && (this.panel.isOpen || this.openingPanel.isOpen || this.fixtureTool.panel.isOpen)) this.lightTool.select(null);
     const edgeId = this.panel.selectedEdgeId;
     if (edgeId && edgeId !== this.lastFocusedEdge && this.store) {
       const e = this.store.project.edges.find((x) => x.id === edgeId);
@@ -1842,6 +1860,8 @@ class Editor {
           // Named 실 아님 spaces (예시 세대 A 옷장): the gray fill here, the name in the text layer.
           drawNotRoomSpaces(c, project, derived, fixtureLayerOpts);
           drawFixtures(c, project, derived, fixtureLayerOpts);
+          // 조명: over the walls, windows / doors and fixtures, under the texts (the one being dragged: in the overlay).
+          drawLights(c, project, derived, { ...base, options: { excludeId: this.lightTool.movingId } });
         },
         afterLabels: (c) => {
           if (this.dimsView) this.dimBoxes = drawDimensions(c, project, derived, dimOpts) || [];
@@ -1861,6 +1881,7 @@ class Editor {
       this.tools.openings.drawOverlay(ctx, openingOpts);
       this.fixtureTool.drawOverlay(ctx, fixtureOpts);
       this.memoTool.drawOverlay(ctx, memoOpts);
+      this.lightTool.drawOverlay(ctx, base);
       // 지우개: what the rub so far will erase, in red, over everything.
       this.eraserTool.drawOverlay(ctx, base);
     } catch (err) {
@@ -1907,6 +1928,12 @@ class Editor {
       }
       if (!e.altKey && this.openingPanel.isOpen) {
         if (this.openingPanel.handleKey(e)) e.preventDefault();
+        return;
+      }
+      // A selected light (조명): Delete erases it, as its [지우기].
+      if (e.key === 'Delete' && this.lightTool.selectedId) {
+        e.preventDefault();
+        this.lightTool.deleteSelected();
         return;
       }
       if (e.key === 'Delete') {

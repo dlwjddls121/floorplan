@@ -31,10 +31,10 @@
 // moves by 1 mm when the extent is odd, and four turns then did not come back).
 // What is turned: corner positions, each wall's sketch vector and h/v orientation, room seeds, the
 // anchors of the measures (attached and kept), kept room outlines, fixtures (centre, rotation; the
-// relative place `along` a wall flips where the wall's low end becomes its high end), memo strokes,
+// relative place `along` a wall flips where the wall's low end becomes its high end), memo strokes, lights (조명),
 // texts moved by hand (their offsets; not the title's, which belongs to the page), dimension rows put on
 // a side by hand (top → right → bottom → left), the axis of resolved 치수 폐합 checks (x ↔ y), and the
-// placement anchors of free fixtures, memo strokes and moved room names (`pin`: a place (u, v) in a
+// placement anchors of free fixtures, memo strokes, lights and moved room names (`pin`: a place (u, v) in a
 // box, which turns with the box). ui/wiring.js then writes a moved room name's offset again from its
 // turned world spot (labels.js turnMovedRoomLabels).
 // What does not change: measures (they name corners), windows and doors (a place along their wall,
@@ -170,6 +170,20 @@ export function rotationOf(project, dir = 1, opts = {}) {
     }
     return next;
   });
+  // Lights (lights.js) and their anchors: the place in the box turns; the position an anchor belongs to turns like
+  // the light, so an anchor that belonged to it still does. A household without lights keeps having none.
+  if (Array.isArray(project.lights)) {
+    out.lights = project.lights.map((L) => {
+      if (!L || !isNum(L.x) || !isNum(L.y)) return L;
+      const next = { ...L, ...pt(L) };
+      if (L.pin && typeof L.pin === 'object') {
+        const p = L.pin;
+        if ([p.u, p.v, p.x, p.y].every(isNum)) next.pin = { ...p, ...turnUv(p.u, p.v, s), ...pt(p) };
+        else delete next.pin;
+      }
+      return next;
+    });
+  }
   const offsets = {};
   for (const [k, v] of Object.entries(project.labelOffsets || {})) {
     if (!v || k === 'title') { offsets[k] = v; continue; }

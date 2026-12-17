@@ -33,6 +33,7 @@ import { buildDimensions, placeChainTexts, layoutAlignedDims, wallPolygons, boxO
 import { PAPER_STYLE, PT_MM, dimObstacles, chainFirstRows, separateParts } from '../core/printlayout.js';
 import { canvasFont, COLORS } from './theme.js';
 import { paperTextWidth } from './paperfont.js';
+import { lightWorldDiameter } from './draw-lights.js';
 
 export const DIM_COLORS = { line: '#4472C4', text: '#0070C0', highlight: COLORS.activeSide, note: '#C5221F' };
 
@@ -167,7 +168,8 @@ export function layoutDimensions(ctx, project, derived, opts = {}) {
   if (res.aligned && res.aligned.length && project) {
     let walls = [], obstacles = [];
     try { walls = wallPolygons(project, derived); } catch (_) { walls = []; }
-    try { obstacles = dimObstacles(project, derived); } catch (_) { obstacles = []; }
+    // (The lights at their size in this drawing, as printlayout.js counts them on paper.)
+    try { obstacles = dimObstacles(project, derived, lightWorldDiameter(opts)); } catch (_) { obstacles = []; }
     // (The chains' first rows as drawn above: past an outward door's swing on paper.)
     const rowFirsts = firsts ? Object.fromEntries(Object.entries(firsts).map(([side, mm]) => [side, mm * opts.paper.pxPerPaperMM])) : null;
     for (const pl of layoutAlignedDims(res, { wpu: 1 / k, S, textWidth, walls, obstacles, firsts: rowFirsts, keepOrder })) {

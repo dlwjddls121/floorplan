@@ -35,13 +35,14 @@ import { buildDimensions, placeChainTexts, formatDimValue, DIM_SIDES, layoutAlig
 import { placeLabels, estimateTextWidth, fixtureObstacles } from './labels.js';
 import { placeOpening, slidingLeaves, normalizeOpening } from './openings.js';
 import { validMemo, memoPaperWidth, memoGroups } from './memo.js';
+import { lightsOf, LIGHT_STYLE } from './lights.js';
 import { pointInPolygon } from './geom.js';
 
 // The separately drawn parts of a plan (a 별채, a second floor drawn beside the first: walls that touch no wall of the
 // other part; the rule of the '떨어져 그린 부분' note, checks-full.js): each has its own dimension chains around it, on the
 // screen and on paper (user 2026-11-08, question 8, 2안). A drawing standing inside a room of another one (C5's 드레스룸)
 // stays with it, and a piece with no room of its own (a loose wall, a 구역 나누기 선 standing free) goes with the part it
-// stands nearest to, like a fixture and a memo word (memoGroups: the strokes of one word stay together).
+// stands nearest to, like a fixture, a light (조명) and a memo word (memoGroups: the strokes of one word stay together).
 // → [{ project, derived }], one per part, each holding what belongs to that part; [] for a plan of one part.
 const partsCache = new WeakMap();   // project → { derived, parts }
 export function separateParts(project, derived) {
@@ -122,6 +123,9 @@ function splitIntoParts(project, derived) {
   // A fixture on a wall goes with that wall, one standing free with the part it stands in or nearest to.
   const fixturesOf = new Map(parts.map((g) => [g, []]));
   for (const f of project.fixtures || []) if (f) fixturesOf.get(edgePart.get(f.wall) || partAt(f)).push(f);
+  // A light with the part it stands in or nearest to (a household without lights: no field, as before).
+  const lightsOfPart = new Map(parts.map((g) => [g, []]));
+  for (const L of lightsOf(project)) lightsOfPart.get(partAt(L)).push(L);
   return parts.map((g) => {
     const edges = project.edges.filter((e) => edgePart.get(e.id) === g);
     const edgeIds = new Set(edges.map((e) => e.id));
@@ -136,6 +140,7 @@ function splitIntoParts(project, derived) {
         wallChecks: (project.wallChecks || []).filter((w) => edgeIds.has(w.edge)),
         openings: (project.openings || []).filter((o) => edgeIds.has(o.edge)),
         fixtures: fixturesOf.get(g), memo: memoOf.get(g),
+        ...(Array.isArray(project.lights) ? { lights: lightsOfPart.get(g) } : {}),
       },
       derived: {
         ...derived, rooms,
@@ -272,12 +277,17 @@ function partsExtent(parts, scale, opts) {
 // What the dimensions of diagonal sides (dims.js rule 7, layoutAlignedDims opts.obstacles) keep their
 // numbers off besides the walls and the chains (fixer 2026-10-20, field: 1518 on the 싱크대 after a turn,
 // 5000 over a door): every fixture box (설비, 기둥, 계단) and the swing of every hinged door (a quarter
-// disc, as draw-openings.js draws it). → [[{ x, y }]] world polygons
-export function dimObstacles(project, derived) {
+// disc, as draw-openings.js draws it); and every light's symbol at diameter lightD (world mm; 0: none).
+// → [[{ x, y }]] world polygons
+export function dimObstacles(project, derived, lightD = 0) {
   const out = [];
   if (!project || !derived) return out;
   for (const b of fixtureObstacles(project)) {
     out.push([{ x: b.minX, y: b.minY }, { x: b.maxX, y: b.minY }, { x: b.maxX, y: b.maxY }, { x: b.minX, y: b.maxY }]);
+  }
+  if (lightD > 0) {
+    const h = lightD / 2;
+    for (const L of lightsOf(project)) out.push([{ x: L.x - h, y: L.y - h }, { x: L.x + h, y: L.y - h }, { x: L.x + h, y: L.y + h }, { x: L.x - h, y: L.y + h }]);
   }
   out.push(...doorSwingPolygons(project, derived));
   return out;
@@ -445,7 +455,7 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
       wpu: scale, S: paperDimSizes(),
       textWidth: (d) => estimateTextWidth(d.text || formatDimValue(d.value), S.dimTextPt) * PT_MM,
       walls: wallPolygons(project, derived),
-      obstacles: dimObstacles(project, derived),
+      obstacles: dimObstacles(project, derived, LIGHT_STYLE.paperMM * scale),
       firsts, keepOrder: opts.keepOrder,
     });
     for (const a of aligned) {
@@ -463,6 +473,11 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
       worldPerUnit: PT_MM * scale, worldPerPaperMM: scale,
     });
     for (const l of labels) grow((l.box.minX - b.minX) * k, (l.box.minY - b.minY) * k, (l.box.maxX - b.minX) * k, (l.box.maxY - b.minY) * k);
+  }
+  // The lights (조명) with their printed size: part of the picture (one outside the house too).
+  for (const L of lightsOf(project)) {
+    const x = (L.x - b.minX) * k, y = (L.y - b.minY) * k, h = LIGHT_STYLE.paperMM / 2;
+    grow(x - h, y - h, x + h, y + h);
   }
   // The memo strokes with half their printed line width.
   if (opts.memo !== false) {
@@ -497,7 +512,7 @@ function partPieces(project, derived, dims, scale, firsts, aligned, labels, with
   };
   const nodes = new Map(project.nodes.map((n) => [n.id, n])), edges = new Map(project.edges.map((e) => [e.id, e]));
   for (const w of wallPolygons(project, derived)) along('wall', nodes.get(edges.get(w.edgeId).a), nodes.get(edges.get(w.edgeId).b), w.t / 2);
-  for (const poly of dimObstacles(project, derived)) add('wall', boxOf(poly));
+  for (const poly of dimObstacles(project, derived, LIGHT_STYLE.paperMM * scale)) add('wall', boxOf(poly));
   const chains = chainObstacles(dims, scale, D, (d) => estimateTextWidth(d.text || formatDimValue(d.value), PAPER_STYLE.dimTextPt) * PT_MM, firsts, true);
   for (const q of chains.boxes) add('num', q, q.side);
   const reach = (D.textGap + D.text) * scale;

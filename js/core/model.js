@@ -16,6 +16,7 @@ import { solve, solutionAt, thicknessPriors, scaleRatios, median, sketchInnerLen
 import { installOpenings, reconcileOpenings, sanitizeOpenings } from './openings.js';
 import { installFixtures, normalizeFixture } from './fixtures.js';
 import { installMemo, validMemo } from './memo.js';
+import { installLights, validLights } from './lights.js';
 import { installDims, wallThickness } from './dims.js';
 import { installRotate } from './rotate.js';
 import { installErase, carryMerged } from './erase.js';
@@ -300,6 +301,13 @@ export function validateProject(obj) {
     }
   }
   out = { ...out, fixtures, memo, checks, dimOverrides, labelOffsets };
+  // 조명 (lights.js): only where the file has them; none left → no field (as a household that never had one).
+  if ('lights' in obj) {
+    const lights = validLights(obj.lights);
+    if (lights.length !== (Array.isArray(obj.lights) ? obj.lights.length : 0)) errors.push('쓸 수 없는 조명을 정리했습니다.');
+    if (lights.length) out.lights = lights;
+    else delete out.lights;
+  }
   // The folds of the last solve (derive writes them; see foldsOf `stored`): only ids that still exist.
   const measureIdSet = new Set(out.measures.map((m) => m.id));
   const ids = (list, set) => (Array.isArray(list) ? list.filter((id) => typeof id === 'string' && set.has(id)) : []);
@@ -2661,6 +2669,7 @@ function runDeriveHooks(prevProject, nextProject, nextDerived, prevDerived = nul
 //   openings.js  addOpening, updateOpening, moveOpening, deleteOpening, cycleSwing, openingById
 //   fixtures.js  addFixture, updateFixture, moveFixture, rotateFixture, deleteFixture, fixtureById
 //   memo.js      addMemoStroke, deleteMemoStroke, clearMemo
+//   lights.js    addLight, moveLight, deleteLights (조명)
 //   dims.js      setDimOverride, setLabelOffset, resetOutputLayout
 //   rotate.js    rotatePlan (도면 돌리기; NOT an undo step: it turns the history with the plan)
 //   erase.js     eraseItems (지우개: walls, windows / doors, fixtures, memo in one undo step), lastErased
@@ -2670,6 +2679,7 @@ function runDeriveHooks(prevProject, nextProject, nextDerived, prevDerived = nul
 installOpenings(DocStore);
 installFixtures(DocStore);
 installMemo(DocStore);
+installLights(DocStore);
 installDims(DocStore);
 installRotate(DocStore);
 installErase(DocStore);
