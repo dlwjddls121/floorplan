@@ -16,7 +16,7 @@
 //                                it failed or took longer than ms, and the output uses FONT_STACK
 //   onPaperFontReady(fn)       → unsubscribe; fn() once when the font arrives (a preview drawn before it
 //                                is drawn again)
-//   preloadPaperFont({ waitForWorker, delayMs })  the background load soon after the app has started
+//   preloadPaperFont({ waitForWorker, delayMs, notNow })  the background load soon after the app has started
 //   paperTextWidth(text, px, weight)  → the width of a paper text in this font (round 5, below) | null
 //
 // The font is added to document.fonts only once it has loaded, so a text is never drawn while it is
@@ -247,10 +247,14 @@ export function onPaperFontReady(fn) {
 }
 
 // waitForWorker: the page registered the service worker and is not controlled by it yet (a first visit).
-export function preloadPaperFont({ waitForWorker = false, delayMs = PRELOAD_DELAY_MS } = {}) {
+// notNow() → true: later (asked again every delayMs).
+export function preloadPaperFont({ waitForWorker = false, delayMs = PRELOAD_DELAY_MS, notNow = null } = {}) {
   if (preloadStarted) return;
   preloadStarted = true;
-  const go = () => { if (state === 'idle') loadPaperFont(); };
+  const go = () => {
+    if (notNow && notNow()) setTimeout(go, delayMs);
+    else if (state === 'idle') loadPaperFont();
+  };
   const whenIdle = () => {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(go, { timeout: 3000 });
     else go();

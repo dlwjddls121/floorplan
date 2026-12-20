@@ -220,8 +220,8 @@
     <ol>
       <li>인터넷이 되는 곳에서 [지금 버전 기록]을 누릅니다.</li>
       <li>개발자에게 “새 버전 올려 주세요”라고 알리고, 올렸다는 답을 기다립니다.</li>
-      <li>평면도 앱이 열려 있었다면 최근 앱 목록(화면 아래 <b>|||</b> 버튼)에서 평면도 앱을 위로 밀어 <b>완전히 닫습니다</b>. 그다음 홈 화면의 <b>평면도</b> 앱을 엽니다. 1~2분 안에 화면 위에 <b>“새 버전이 있습니다 [지금 적용]”</b>이 뜨는지 봅니다. (완전히 닫지 않고 다른 앱에 갔다 오기만 해도 마지막 확인에서 2분이 지났으면 다시 확인하지만, 완전히 닫았다가 여는 쪽이 가장 확실합니다.)</li>
-      <li>[지금 적용]을 누릅니다. 앱이 다시 열리면, 그려 두었던 도면이 목록에 그대로 있는지 봅니다.</li>
+      <li>평면도 앱이 열려 있었다면 최근 앱 목록(화면 아래 <b>|||</b> 버튼)에서 평면도 앱을 위로 밀어 <b>완전히 닫습니다</b>. 그다음 홈 화면의 <b>평면도</b> 앱을 열고 <b>아무것도 누르지 않습니다</b>. ‘새 버전으로 바꾸는 중입니다’ 화면이 잠깐 보였다가 앱이 저절로 다시 열리고, 1~2분 안에 <b>“새 버전(v…)으로 바뀌었습니다.”</b>가 뜨는지 봅니다. (완전히 닫지 않고 다른 앱에 갔다 오기만 해도 마지막 확인에서 2분이 지났으면 다시 확인하지만, 완전히 닫았다가 여는 쪽이 가장 확실합니다. 도면을 연 채로는 바뀌지 않고, [≡ 목록]으로 나가면 바뀝니다.)</li>
+      <li>그려 두었던 도면이 목록에 그대로 있는지 봅니다.</li>
       <li>이 페이지로 돌아와 [버전 다시 확인]을 누르고, 아래 질문에 답해 주세요.</li>
     </ol>
     <div class="row">
@@ -229,12 +229,12 @@
       <button id="updateRecheck" type="button">버전 다시 확인</button>
     </div>
     <div class="row">
-      <span>“새 버전이 있습니다” 안내가 떴나요?</span>
-      <button class="small" type="button" data-update-banner="yes">떴어요</button>
-      <button class="small" type="button" data-update-banner="no">안 떴어요</button>
+      <span>버튼을 누르지 않았는데 저절로 새 버전으로 바뀌었나요?</span>
+      <button class="small" type="button" data-update-auto="yes">바뀌었어요</button>
+      <button class="small" type="button" data-update-auto="no">안 바뀌었어요</button>
     </div>
     <div class="row">
-      <span>[지금 적용] 뒤에 도면이 그대로 있었나요?</span>
+      <span>바뀐 뒤에 도면이 그대로 있었나요?</span>
       <button class="small" type="button" data-update-kept="yes">그대로 있어요</button>
       <button class="small" type="button" data-update-kept="no">없어졌어요</button>
     </div>

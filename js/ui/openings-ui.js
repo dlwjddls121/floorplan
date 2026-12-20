@@ -20,11 +20,12 @@ import {
 // applies the label spacing rule of 설정 to every label.
 import { openingLists, frequentSizes } from '../core/prefs.js';
 import { drawOpeningGhost } from './draw-openings.js';
-import { finishBeside } from '../core/dims.js';
+import { finishBeside, wallsAt } from '../core/dims.js';
 
 const DRAG_SLOP_PX = 8;
+// How far from a wall's middle line the 창 / 문 tools still mean that wall. On its black they mean it anyway (_wallFor).
 const WALL_REACH_PX = 70;     // the ghost follows walls up to this far from the pointer
-const TAP_REACH_PX = 24;      // a tap this close to a wall places an opening there
+const TAP_REACH_PX = 24;      // a tap this close to a wall (its face, at 150 mm) places an opening there
 const DRAW_WIDTH_STEP = 300;  // [좁게] / [넓게] step for openings without a size (mm)
 // An opening dropped this close (screen px) to a wall's end is put flush against it (C4: passed to
 // the store as spec.anchorMM = px / zoom). The rule used to be 150 mm of gap left by the default
@@ -86,7 +87,7 @@ export class OpeningTool {
     const store = this.ctx.store();
     const last = g.points[g.points.length - 1];
     const at = a.mode === 'move' ? { x: last.x - a.grab.x, y: last.y - a.grab.y } : last;
-    const nw = nearestWall(store.project, at, this._mm(WALL_REACH_PX));
+    const nw = this._wallFor(at, this._mm(WALL_REACH_PX));
     if (!nw) {
       this.ghost = null;
     } else {
@@ -184,13 +185,22 @@ export class OpeningTool {
 
   _placeAtTap(world, kind) {
     if (this.tap(world)) return;
-    const store = this.ctx.store();
-    const nw = nearestWall(store.project, world, this._mm(TAP_REACH_PX) + 75);
+    const nw = this._wallFor(world, this._mm(TAP_REACH_PX) + 75);
     if (!nw) {
       this.ctx.toast(kind === 'door' ? '문을 놓을 벽을 누르거나, 벽 위로 끌어다 놓으세요.' : '창을 놓을 벽을 누르거나, 벽 위로 끌어다 놓으세요.');
       return;
     }
     this._place(nw.edgeId, nw.t, kind, nw.side, world);
+  }
+
+  // The wall meant at a world point: on a wall's black, its finish included, the one drawn there, however thick it is and
+  // however big it is seen (where several meet, the nearest middle line, as a tap in 선택: dims.js wallsAt); elsewhere the
+  // nearest within `reach` (mm) of its middle line. Up to 0.6.9.5 the reach alone counted: on the rim of a thick wall seen
+  // big nothing was placed, or a thinner wall that ends there got it. → as nearestWall
+  _wallFor(world, reach) {
+    const { project, derived } = this.ctx.store();
+    const drawn = wallsAt(project, derived, world);
+    return drawn.length ? nearestWall(project, world, Infinity, drawn) : nearestWall(project, world, reach);
   }
 
   // A new opening at fraction t of the wall where it was dropped (not snapped here): the store keeps
@@ -243,6 +253,11 @@ export class OpeningPanel {
 
   get selectedId() {
     return this.state ? this.state.id : null;
+  }
+
+  // Something here is not in the plan yet: a size being typed, or the text box for a door type of one's own.
+  get hasDraft() {
+    return !!this.state && !!(this.edited || this.state.customOpen);
   }
 
   // What the renderer should highlight: pass as options.highlight to drawOpenings.

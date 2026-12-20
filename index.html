@@ -21,12 +21,6 @@
   <script type="module" src="./js/main.js"></script>
 </head>
 <body>
-  <div id="updateBanner" class="update-banner" role="status" hidden>
-    <span class="update-text">새 버전이 있습니다. 저장된 도면은 그대로 남습니다.</span>
-    <button id="btnApplyUpdate" type="button" class="btn btn-primary">지금 적용</button>
-    <button id="btnUpdateLater" type="button" class="btn btn-ghost">나중에</button>
-  </div>
-
   <!-- 세대 목록 (filled by js/ui/list.js) -->
   <main id="list" class="screen list-screen" hidden></main>
 
@@ -110,5 +104,11 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <span id="appVersion" class="app-version"></span>
+
+  <!-- Over the whole app while a new version goes in (js/ui/autoupdate.js) -->
+  <div id="updateCover" class="update-cover" role="status" hidden>
+    <span class="update-spin" aria-hidden="true"></span>
+    <p class="update-text">새 버전으로 바꾸는 중입니다. <span>저장된 도면은 그대로 남습니다.</span></p>
+  </div>
 </body>
 </html>

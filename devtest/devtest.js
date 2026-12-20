@@ -13,6 +13,8 @@ import { A4, mmToPx, canvasToBlob, buildRasterPdf } from '../js/io/export.js';
 // 4 says a refusal before installing is normal. Still 3 (same day, the app's [갤러리에 저장]): step 6 asks whether
 // the downloaded PNG shows in the Gallery's Download album and the PDF in 내 파일 → 다운로드 (mem.print.galleryPng /
 // filesPdf, and from which display mode each download was started); earlier answers stay (same STORE_KEY).
+// Still 3 (2026-12-20): new versions go in by themselves, so step 9 asks that (mem.update.auto) instead of the strip with
+// [지금 적용].
 const DEVTEST_VERSION = '3';
 
 // Same string as FONT_STACK in js/ui/theme.js (kept local so that this page does not depend on the UI package).
@@ -89,7 +91,7 @@ function defaultMem() {
       galleryPng: null, filesPdf: null, pngDownloaded: null, pdfDownloaded: null,
     },
     door: { choice: null, note: '' },
-    update: { firstVersion: null, firstAt: null, laterVersion: null, laterAt: null, banner: null, kept: null },
+    update: { firstVersion: null, firstAt: null, laterVersion: null, laterAt: null, auto: null, kept: null },
     errors: [],
   };
 }
@@ -1829,7 +1831,7 @@ function updateDoor() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 9. Update (plan appendix B "업데이트": the '새 버전' banner and [지금 적용] on the installed app)
+// 9. Update (plan appendix B "업데이트": the installed app goes over to a new version by itself, js/ui/autoupdate.js)
 
 async function recordUpdateVersion(which) {
   const v = await swVersion();
@@ -1850,8 +1852,8 @@ async function recordUpdateVersion(which) {
 function setupUpdate() {
   $('#updateRecord').addEventListener('click', () => recordUpdateVersion('first'));
   $('#updateRecheck').addEventListener('click', () => recordUpdateVersion('later'));
-  for (const btn of $$('[data-update-banner]')) {
-    btn.addEventListener('click', () => { mem.update.banner = btn.dataset.updateBanner === 'yes'; save(); updateUpdate(); });
+  for (const btn of $$('[data-update-auto]')) {
+    btn.addEventListener('click', () => { mem.update.auto = btn.dataset.updateAuto === 'yes'; save(); updateUpdate(); });
   }
   for (const btn of $$('[data-update-kept]')) {
     btn.addEventListener('click', () => { mem.update.kept = btn.dataset.updateKept === 'yes'; save(); updateUpdate(); });
@@ -1861,30 +1863,30 @@ function setupUpdate() {
 
 function updateUpdate() {
   const u = mem.update;
-  for (const btn of $$('[data-update-banner]')) btn.classList.toggle('chosen', u.banner === (btn.dataset.updateBanner === 'yes'));
+  for (const btn of $$('[data-update-auto]')) btn.classList.toggle('chosen', u.auto === (btn.dataset.updateAuto === 'yes'));
   for (const btn of $$('[data-update-kept]')) btn.classList.toggle('chosen', u.kept === (btn.dataset.updateKept === 'yes'));
   const changed = u.firstVersion && u.laterVersion ? u.firstVersion !== u.laterVersion : null;
   const facts = [
     ['처음 기록한 버전', u.firstVersion ? `${u.firstVersion} (${fmtTime(u.firstAt)})` : (u.firstAt ? '알 수 없음(오프라인 기능이 아직 없음)' : '-')],
     ['다시 확인한 버전', u.laterVersion ? `${u.laterVersion} (${fmtTime(u.laterAt)})` : (u.laterAt ? '알 수 없음' : '-')],
     ['버전이 바뀜', yesNo(changed)],
-    ['새 버전 안내가 뜸', yesNo(u.banner)],
-    ['[지금 적용] 뒤 도면 그대로', yesNo(u.kept)],
+    ['저절로 바뀜', yesNo(u.auto)],
+    ['바뀐 뒤 도면 그대로', yesNo(u.kept)],
   ];
   let status = 'pending';
   let verdict = '아직 시험하지 않았어요. 위 순서대로 해 주세요.';
-  if (u.banner === false || u.kept === false) {
+  if (u.auto === false || u.kept === false) {
     status = 'fail';
     verdict = u.kept === false
       ? '업데이트 뒤 도면이 없어졌다고 하셨어요. 바로 개발자에게 알려 주세요.'
-      : '새 버전 안내가 뜨지 않았다고 하셨어요. 앱을 완전히 닫았다가 다시 열어 보고, 그래도 안 되면 알려 주세요.';
-  } else if (u.banner === true && u.kept === true && changed === true) {
+      : '저절로 바뀌지 않았다고 하셨어요. 인터넷이 되는지 보고 앱을 완전히 닫았다가 다시 열어 보세요. 그래도 안 되면 알려 주세요.';
+  } else if (u.auto === true && u.kept === true && changed === true) {
     status = 'ok';
     verdict = `업데이트가 잘 돼요. 버전 ${u.firstVersion} → ${u.laterVersion}, 도면도 그대로 있어요.`;
-  } else if (u.banner === true && u.kept === true && changed === false) {
+  } else if (u.auto === true && u.kept === true && changed === false) {
     status = 'warn';
-    verdict = '안내는 떴지만 버전 번호가 그대로예요. 앱에서 [지금 적용]을 누른 뒤 이 페이지를 새로고침하고 [버전 다시 확인]을 눌러 주세요.';
-  } else if (u.firstAt || u.banner != null || u.kept != null) {
+    verdict = '저절로 바뀌었다고 하셨는데 버전 번호는 그대로예요. 이 페이지를 새로고침하고 [버전 다시 확인]을 눌러 주세요.';
+  } else if (u.firstAt || u.auto != null || u.kept != null) {
     status = 'warn';
     verdict = '시험 중이에요. 나머지 순서를 해 주세요.';
   }

@@ -389,12 +389,12 @@ export function anchorReach(anchorMM, span) {
   return Math.max(0, Math.min(r, (span > 0 ? span : 0) / 4));
 }
 
-// Nearest wall (kind 'wall') to a world point. → { edgeId, t, dist, side: 'left'|'right' } | null
-export function nearestWall(project, point, maxDist = Infinity) {
+// Nearest wall (kind 'wall') to a world point. among: only these edge ids. → { edgeId, t, dist, side: 'left'|'right' } | null
+export function nearestWall(project, point, maxDist = Infinity, among = null) {
   const ix = indexOf(project);
   let best = null;
   for (const e of project.edges || []) {
-    if (e.kind === 'divider') continue;
+    if (e.kind === 'divider' || (among && !among.includes(e.id))) continue;
     const A = ix.nodes.get(e.a), B = ix.nodes.get(e.b);
     if (!A || !B) continue;
     const pr = projectPointToSegment(point, A, B);

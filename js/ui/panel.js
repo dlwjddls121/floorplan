@@ -255,6 +255,12 @@ export class PanelController {
     return this.state ? this.state.mode : null;
   }
 
+  // Something here is not in the plan yet: a number or a room name being typed, a rectangle waiting for its size.
+  get hasDraft() {
+    const s = this.state;
+    return !!s && (this.buffer.edited || s.nameDraft != null || s.mode === 'rect');
+  }
+
   // What the renderer should highlight.
   get highlight() {
     const s = this.state;

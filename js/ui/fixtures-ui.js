@@ -506,6 +506,11 @@ export class FixturePanel {
     return !!(this.state && this.root && this.host && this.host.contains(this.root) && !this.host.hidden);
   }
 
+  // Something here is not in the plan yet: a size or a name being typed.
+  get hasDraft() {
+    return this.isOpen && (this.buffer.edited || this.state.nameDraft != null);
+  }
+
   get highlight() {
     return this.isOpen ? { fixtureId: this.state.id } : null;
   }

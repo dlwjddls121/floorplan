@@ -1,5 +1,6 @@
 // App bootstrap and the editor screen controller (dev/DESIGN.md §1, §5).
-// - registers the service worker (only off localhost, or with ?sw=1, so development reloads stay fresh)
+// - registers the service worker (only off localhost, or with ?sw=1, so development reloads stay fresh); a new version
+//   goes in by itself at a safe moment (mayReload, ui/autoupdate.js)
 // - opens IndexedDB storage, shows the household list
 // - runs the editor: canvas (high-DPI), toolbar, top bar, bottom panel, keyboard shortcuts, autosave
 // - [↻ 회전]: the plan turned a quarter turn (core/rotate.js; not an undo step), also from the [출력] dialog
@@ -15,13 +16,14 @@ import { computePrintLayout, partDimensions } from './core/printlayout.js';
 import { wirePackages, CHECK_OPTIONS, wallCutouts } from './ui/wiring.js';
 import * as storage from './io/storage.js';
 import { exportProject } from './io/fileio.js';
-import { registerServiceWorker, onUpdateAvailable } from './io/swclient.js';
+import { registerServiceWorker, onUpdateChange, updateState, versionOf, switchVersion } from './io/swclient.js';
 import { View, projectBounds } from './ui/view.js';
 import { InputController, installPalmGuard, installGhostClickGuard } from './ui/input.js';
 import { renderPlan, renderOverlay } from './ui/render.js';
 import { ToolController } from './ui/tools.js';
 import { PanelController, Toaster, openDialog } from './ui/panel.js';
 import { ListScreen } from './ui/list.js';
+import { AutoUpdate } from './ui/autoupdate.js';
 import { TIMING, ZOOM, COLORS } from './ui/theme.js';
 import { OpeningPanel } from './ui/openings-ui.js';
 import { drawOpenings } from './ui/draw-openings.js';
@@ -41,6 +43,10 @@ import { exteriorIds } from './core/exterior.js';
 
 const $ = (sel) => document.querySelector(sel);
 const OPEN_KEY = 'floorplan.openProject';
+// What the page keeps for the next one when it reloads itself for a new version (keepPlace), and the version this device
+// ran last (sayNewVersion).
+const PLACE_KEY = 'floorplan.reloadPlace';
+const VERSION_KEY = 'floorplan.lastVersion';
 const DIMS_VIEW_KEY = 'floorplan.dimsView';
 const EXTERIOR_VIEW_KEY = 'floorplan.exteriorView';
 // A value that changes the plan's size by more than this fraction zooms the view back (holdView).
@@ -360,8 +366,9 @@ class Editor {
   // ---- open / close ----------------------------------------------------------------------------
 
   // opts.unsaved: not stored on this device yet (an import whose save failed); opts.keepView: the view
-  // stays (a newer copy saved by another window, opened in its place).
-  open(project, { unsaved = false, keepView = false } = {}) {
+  // stays (a newer copy saved by another window, opened in its place); opts.place: the view and the tool from before
+  // the page reloaded itself for a new version (placeNow).
+  open(project, { unsaved = false, keepView = false, place = null } = {}) {
     const view = keepView ? { scale: this.view.scale, ox: this.view.ox, oy: this.view.oy } : null;
     // Panels still open belong to the household shown so far: closed without putting anything into the
     // new one.
@@ -390,6 +397,12 @@ class Editor {
     this.closePanels();
     this.checks.close();
     this.tools.setTool('wall');
+    if (place) {
+      this.turnCount = Number(place.turns) || 0;
+      this.fixtureTool.setType(place.fixture);
+      this.memoTool.setMode(place.memo);
+      this.tools.setTool(place.tool);
+    }
     this._updateDimsButton();
     this._updateExteriorButton();
     safeSet('sessionStorage', OPEN_KEY, project.id);
@@ -403,8 +416,40 @@ class Editor {
     // Wait one frame so the canvas has its size before fitting the view.
     requestAnimationFrame(() => {
       this._resize();
-      if (!this.input.busy) this.fitAll();
+      if (this.input.busy) return;
+      if (!place || !this._viewTo(place.view)) this.fitAll();
     });
+  }
+
+  // What opens this household again as it is now (open's place), taken right before the page reloads itself for a new
+  // version. The panels are closed first: nothing typed is in them then (isSettled), and the view they moved goes back.
+  // view null: the plan is fitted as it is on opening, and is fitted again then (the tablet may have been turned).
+  placeNow() {
+    this.closePanels();
+    this._viewWithoutPanels();
+    const view = this._viewNow();
+    this.fitAll();
+    const fitted = this._viewIs(view);
+    if (!fitted) Object.assign(this.view, view);
+    return {
+      id: this.store.project.id,
+      turns: this.turnCount,
+      view: fitted ? null : { ...view, w: this.view.width, h: this.view.height },
+      tool: this.tools.tool,
+      fixture: this.fixtureTool.type,
+      memo: this.memoTool.mode,
+    };
+  }
+
+  // The view of placeNow; on a canvas of another size (the tablet was turned meanwhile) the same middle. → bool
+  _viewTo(v) {
+    const good = v && [v.scale, v.ox, v.oy, v.w, v.h].every(Number.isFinite) && v.scale >= ZOOM.min && v.scale <= ZOOM.max;
+    if (!good) return false;
+    this.view.scale = v.scale;
+    this.view.ox = v.ox + (this.view.width - v.w) / 2;
+    this.view.oy = v.oy + (this.view.height - v.h) / 2;
+    this.requestRender();
+    return true;
   }
 
   // Flush autosave and leave the editor. Resolves after the save: true when the editor closed, false when
@@ -430,6 +475,7 @@ class Editor {
       this._placeToasts();
       await this.saving;
       if (list) list.refresh();
+      if (updates) updates.look('left');   // a new version that waited for this
     }
     return true;
   }
@@ -473,6 +519,19 @@ class Editor {
   // conflict with another window), or there is no device storage and it was not exported since.
   _hasUnsaved() {
     return !!this.store && this.changeSeq !== this.keptSeq;
+  }
+
+  // A save, an export (until its share sheet is closed) or the question about another window's copy is under way; it
+  // may go on after the household was left.
+  get isBusy() {
+    return !!(this.exporting || this.saveTimer || this.savesInFlight || this._conflictAsking);
+  }
+
+  // Everything of the open household is stored on this device, and nothing is being drawn, placed or typed (mayReload).
+  get isSettled() {
+    return storageOk && this.isOpen && !this._hasUnsaved() && !this.isBusy && !this._conflict && !this._staleBy
+      && !this.input.busy && !this.tools.overlay
+      && !this.panel.hasDraft && !this.openingPanel.hasDraft && !this.fixtureTool.panel.hasDraft;
   }
 
   // Before leaving the editor (or reloading for an update): the last save is retried once; when it still
@@ -1085,9 +1144,10 @@ class Editor {
 
   async exportFile() {
     if (!this.store) return;
-    await this.flushSave();
+    this.exporting = true;
     // fileio does not modify the project; it returns the export time, which we keep and save.
     try {
+      await this.flushSave();
       const res = await exportProject(this.projectForSave());
       if (!res || res.method === 'cancelled') {
         toast('보내기를 취소했습니다.');
@@ -1110,6 +1170,8 @@ class Editor {
       }
       console.error('export failed', err);
       toast('내보내지 못했습니다. 다시 해 보세요.', { type: 'error' });
+    } finally {
+      this.exporting = false;
     }
   }
 
@@ -1540,6 +1602,20 @@ class Editor {
     this._panelMove(start);
   }
 
+  // The last bottom panel has closed: a fit made while one was open (_panelFit) is made again for the whole canvas, a view
+  // the panels moved goes back (_panelShift).
+  _viewWithoutPanels() {
+    if (this._anyPanelOpen()) return;
+    const fit = this._panelFit;
+    this._panelFit = null;
+    if (fit && this.store && this._viewIs(fit)) {
+      this._panelShift = null;
+      this.fitAll();
+      return;
+    }
+    if (this._panelShift) this._restorePanelView();
+  }
+
   // The last bottom panel has closed: back to the view from before the panels moved it (see above).
   _restorePanelView() {
     const sh = this._panelShift;
@@ -1659,15 +1735,7 @@ class Editor {
       this._restoreQueued = true;
       queueMicrotask(() => {
         this._restoreQueued = false;
-        if (this._anyPanelOpen()) return;
-        const fit = this._panelFit;
-        this._panelFit = null;
-        if (fit && this.store && this._viewIs(fit)) {
-          this._panelShift = null;
-          this.fitAll();
-          return;
-        }
-        if (this._panelShift) this._restorePanelView();
+        this._viewWithoutPanels();
       });
     }
     this.requestRender();
@@ -2029,11 +2097,13 @@ function newProject() {
 
 // opts.unsaved: the household is not stored on this device (an import whose save failed): the autosave tries
 // again at once, so the top bar says '저장 안 됨' instead of '저장됨' while it is only on the screen.
+// opts.place, opts.sameEntry: the page reloaded itself with this household open (keepPlace): back to the same view and
+// tool, and the tab is on the household's own history entry already.
 function openProject(project, opts = {}) {
   try {
-    editor.open(project, { unsaved: !!(opts && opts.unsaved) });
+    editor.open(project, { unsaved: !!(opts && opts.unsaved), place: (opts && opts.place) || null });
     if (opts && opts.unsaved && storageOk) editor.scheduleSave();
-    history.pushState({ screen: 'editor' }, '');
+    if (!(opts && opts.sameEntry)) history.pushState({ screen: 'editor' }, '');
   } catch (err) {
     console.error(err);
     toast('세대를 열지 못했습니다. 파일이 손상되었을 수 있습니다.', { type: 'error' });
@@ -2041,10 +2111,19 @@ function openProject(project, opts = {}) {
   }
 }
 
-// ---- service worker ----------------------------------------------------------------------------
+// ---- service worker, new versions ----------------------------------------------------------------
+
+let updates = null;                // AutoUpdate, once the service worker is registered
+let workerKnown = null;            // settles when the registration is known
+let reopening = false;             // the start: the household that was open in this tab is about to be opened again
+// The leave a back started, while it waits (the last save, a question): { done } — done once it left and went back over
+// the entry it put back.
+let backLeave = null;
+// A page that a service worker serves had an older version before, or the same one; the first visit of a device has none.
+const servedByWorker = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
 
 // Registered only off localhost, or with ?sw=1, so that development reloads always get fresh files.
-// The update flow itself (wait, [지금 적용], SKIP_WAITING, reload) lives in io/swclient.js.
+// How a new version is found and goes in: io/swclient.js, ui/autoupdate.js.
 // → true when the worker was registered
 function setupServiceWorker() {
   if (!('serviceWorker' in navigator)) return false;
@@ -2052,41 +2131,61 @@ function setupServiceWorker() {
   const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.localhost');
   const forced = new URLSearchParams(location.search).get('sw') === '1';
   if (local && !forced) return false;
-  registerServiceWorker('./sw.js');
-  onUpdateAvailable(({ apply }) => showUpdateBanner(apply));
+  workerKnown = registerServiceWorker('./sw.js');
+  startUpdates({ state: updateState, version: versionOf, switchOver: switchVersion, onChange: onUpdateChange });
   return true;
 }
 
-// "새 버전이 있습니다 [지금 적용] [나중에]": a strip at the top that moves the screen down instead of
-// covering ↶ / ↷ (review 2026-10-25). [나중에] hides it for this visit; the new version is used the next
-// time the app is opened. [지금 적용] asks first when something is not stored (Editor.confirmLeave).
-let updateLater = false;
-function showUpdateBanner(apply) {
-  if (updateLater) return;
-  const banner = $('#updateBanner');
-  banner.hidden = false;
-  document.body.classList.add('has-update');
-  window.dispatchEvent(new Event('resize'));
-  const btn = $('#btnApplyUpdate');
-  btn.disabled = false;
-  btn.onclick = async () => {
-    btn.disabled = true;
-    // A number or name still being typed goes in first, as on a tap elsewhere or Android back (recheck
-    // 2026-10-25: the reload dropped 1234 typed in the length panel without a word); then the save.
-    if (editor && editor.isOpen) {
-      editor.tools.cancel();
-      editor.closePanels();
-    }
-    if (editor && editor.isOpen && !(await editor.confirmLeave())) { btn.disabled = false; return; }
-    apply({ beforeReload: () => (editor ? editor.flushSave() : undefined) });
+function startUpdates(sw, opts = {}) {
+  if (updates) updates.stop();
+  updates = new AutoUpdate({
+    sw, cover: $('#updateCover'), mayReload, beforeReload: keepPlace, reload: () => location.reload(),
+    get: safeGet, set: safeSet, ...opts,
+  });
+  return updates;
+}
+
+// May the page be replaced by a new version now, with nothing lost and nobody interrupted (ui/autoupdate.js)? On the list
+// when nothing is open, typed or running. With a household open only when the app comes back to it after a long time
+// (returned), and only when it is settled; at the start also before it is opened again (atStart).
+function mayReload({ returned = false, atStart = false } = {}) {
+  if (document.querySelector('.dialog-backdrop')) return false;      // a question, 세대 정보, 설정, 출력
+  const box = document.activeElement;
+  if (box && typeof box.selectionStart === 'number' && box.value) return false;   // a text with the cursor in it
+  if (!editor || !list) return false;
+  if (editor.isBusy || list.isBusy || backLeave) return false;
+  if (reopening) return atStart || returned;
+  return !editor.isOpen || (returned && editor.isSettled);
+}
+
+// Right before the page is replaced: what the next one cannot read from the device storage (takePlace, at its start).
+function keepPlace() {
+  const place = editor && editor.isOpen ? { editor: editor.placeNow() } : { list: list ? list.placeNow() : null };
+  safeSet('sessionStorage', PLACE_KEY, JSON.stringify(place));
+}
+// → { editor } | { list } when this page replaced an older version by itself, else null
+function takePlace() {
+  let place = null;
+  try { place = JSON.parse(safeGet('sessionStorage', PLACE_KEY)); } catch (_) { /* not readable */ }
+  safeSet('sessionStorage', PLACE_KEY, null);
+  return place && typeof place === 'object' ? place : null;
+}
+
+// '새 버전(v…)으로 바뀌었습니다.', once after the change: this page replaced an older version by itself, or this device
+// ran another version last time (the app was closed and opened again; up to 0.6.9.5 no version was kept). A page loaded in
+// the background says it when it is seen.
+function sayNewVersion(replaced) {
+  const last = safeGet('localStorage', VERSION_KEY);
+  if (last !== APP_VERSION) safeSet('localStorage', VERSION_KEY, APP_VERSION);
+  const kept = safeGet('localStorage', VERSION_KEY) === APP_VERSION;   // else it would be said at every start
+  if (!replaced && !(kept && (last ? last !== APP_VERSION : servedByWorker))) return;
+  const say = () => {
+    if (document.visibilityState === 'hidden') return;
+    document.removeEventListener('visibilitychange', say);
+    toast(`새 버전(v${APP_VERSION})으로 바뀌었습니다.`, { type: 'ok', ms: 5000 });
   };
-  $('#btnUpdateLater').onclick = () => {
-    updateLater = true;
-    banner.hidden = true;
-    document.body.classList.remove('has-update');
-    window.dispatchEvent(new Event('resize'));
-    toast('새 버전은 다음에 앱을 열 때 적용됩니다.');
-  };
+  document.addEventListener('visibilitychange', say);
+  say();
 }
 
 // ---- other windows -------------------------------------------------------------------------------
@@ -2138,8 +2237,8 @@ async function start() {
       editor, list, toast,
       get store() { return editor.store; },
       storageReady: () => storageOk,
-      // The update strip as onUpdateAvailable shows it (tests: no service worker on localhost).
-      showUpdateBanner: (apply) => showUpdateBanner(apply),
+      // The automatic update with a made-up service worker and shorter times (tests: none is registered on localhost).
+      startUpdates,
     };
   }
 
@@ -2147,6 +2246,8 @@ async function start() {
 
   // Show the list right away; it fills in once storage is open.
   const lastId = safeGet('sessionStorage', OPEN_KEY);
+  const place = takePlace();
+  reopening = !!lastId;
   if (!lastId) $('#list').hidden = false;
   try {
     await storage.openStorage();
@@ -2158,11 +2259,11 @@ async function start() {
     toast('이 기기에 저장할 수 없습니다. 그린 도면은 [내보내기]로 꼭 보관해 주세요.', { type: 'error', ms: 8000 });
   }
   // (openStorage also purges trash older than 30 days.)
+  if (updates) await updates.atStart(workerKnown);   // a version that was waiting goes in before anything is opened
 
-  history.replaceState({ screen: 'list' }, '');
-  // The leave a back started, while it waits (the last save, a question): { done } — done once it left
-  // and went back over the entry it put back.
-  let backLeave = null;
+  // Reloaded by itself with a household open, the tab is still on that household's entry, with the list's before it.
+  const sameEntry = !!(place && place.editor && history.state && history.state.screen === 'editor');
+  if (!sameEntry) history.replaceState({ screen: 'list' }, '');
   window.addEventListener('popstate', async () => {
     // Android back button: close what is open in the editor first; leave the editor for the list when
     // nothing is ([≡ 목록] leaves at once). Staying (something closed, or the user kept an unsaved
@@ -2170,7 +2271,11 @@ async function start() {
     const fromButton = editor.backButton;
     editor.backButton = false;
     if (backLeave) {
-      if (backLeave.done) { backLeave = null; return; }   // the entry put back, gone back over after leaving
+      if (backLeave.done) {   // the entry put back, gone back over after leaving
+        backLeave = null;
+        if (updates) updates.look('left');
+        return;
+      }
       // A second back while leaving waits on a question ('이 기기에 저장되지 않은 내용이 있습니다', another
       // window's save): it closes that question, as backInside does for other dialogs, and the editor's
       // entry is put back again (recheck 2026-10-25: it went past the app's first entry and closed the
@@ -2225,14 +2330,19 @@ async function start() {
     try {
       const p = await storage.loadProject(lastId);
       if (p) {
-        openProject(p);
+        openProject(p, { place: place && place.editor && place.editor.id === lastId ? place.editor : null, sameEntry });
+        reopening = false;
         list.refresh();
+        sayNewVersion(!!place);
         return;
       }
     } catch (_) { /* fall through to the list */ }
   }
+  reopening = false;
+  if (sameEntry) history.replaceState({ screen: 'list' }, '');
   $('#list').hidden = false;
-  await list.refresh();
+  await (place && place.list ? list.goTo(place.list) : list.refresh());
+  sayNewVersion(!!place);
 }
 
 const swRegistered = setupServiceWorker();
@@ -2242,5 +2352,5 @@ start().catch((err) => {
 });
 // The output font (ui/paperfont.js) in the background, a little after the start, so the first [출력] does
 // not wait for it; on a first visit only once the service worker serves it from the offline cache (else
-// the 1.4 MB file would be downloaded twice).
-preloadPaperFont({ waitForWorker: swRegistered && !navigator.serviceWorker.controller });
+// the 1.4 MB file would be downloaded twice), and not while a new version takes over (ui/autoupdate.js takingOver).
+preloadPaperFont({ waitForWorker: swRegistered && !navigator.serviceWorker.controller, notNow: () => !!updates && updates.takingOver });

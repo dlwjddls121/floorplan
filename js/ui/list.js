@@ -17,6 +17,15 @@ export class ListScreen {
     this.items = [];
     this.query = '';
     this.showTrash = false;
+    this._running = 0;       // actions of the list under way (isBusy)
+    this._picking = false;   // the file picker of [불러오기] is open
+    for (const name of ['open', 'rename', 'copy', 'remove', 'restore', 'importFiles']) {
+      const run = this[name];
+      this[name] = async (...args) => {
+        this._running++;
+        try { return await run.apply(this, args); } finally { this._running--; }
+      };
+    }
     this._build();
     this._bindDrop();
     this._bindEditorSettings();
@@ -29,6 +38,26 @@ export class ListScreen {
       try { extra = this.ctx.editorSettings(); } catch (err) { console.error(err); extra = null; }
     }
     return openSettings({ toast: this.ctx.toast, ...(extra || {}) });
+  }
+
+  // A household is being opened, read from a file, copied …, or a file is being picked: the app is not reloaded for a new
+  // version meanwhile (main.js mayReload).
+  get isBusy() {
+    return this._running > 0 || this._picking;
+  }
+
+  // What a reload for a new version would lose of the list (main.js keepPlace): the search, the trash, how far down it
+  // is; goTo puts them back.
+  placeNow() {
+    return { search: this.searchInput.value, trash: this.showTrash, top: this.root.scrollTop };
+  }
+
+  async goTo({ search = '', trash = false, top = 0 }) {
+    this.searchInput.value = search;
+    this.query = search.trim();
+    this._showTrash(!!trash);
+    await this.refresh();
+    this.root.scrollTop = top;
   }
 
   _bindEditorSettings() {
@@ -48,10 +77,18 @@ export class ListScreen {
       type: 'file', class: 'visually-hidden', multiple: true, accept: IMPORT_ACCEPT, 'aria-hidden': 'true', tabindex: '-1',
     });
     this.fileInput.addEventListener('change', () => {
+      this._picking = false;
       const files = [...this.fileInput.files];
       this.fileInput.value = '';
       this.importFiles(files);
     });
+    this.fileInput.addEventListener('cancel', () => { this._picking = false; });
+    const pickFiles = () => {
+      this._picking = true;
+      this.fileInput.click();
+      // A press on the app: the picker is gone, also where it does not say that it was cancelled.
+      window.addEventListener('pointerdown', () => { this._picking = false; }, { capture: true, once: true });
+    };
 
     this.searchInput = el('input', {
       type: 'search', class: 'text-input list-search', placeholder: '세대 찾기 (이름·주소)', 'aria-label': '세대 찾기',
@@ -71,7 +108,7 @@ export class ListScreen {
         this.titleEl,
         el('p', { class: 'list-sub' }, '한국해비타트 서울지회 · 현장 실측 평면도')),
       el('div', { class: 'list-header-actions' },
-        el('button', { type: 'button', class: 'btn', onclick: () => this.fileInput.click() }, '불러오기'),
+        el('button', { type: 'button', class: 'btn', onclick: pickFiles }, '불러오기'),
         this.trashButton,
         el('button', { type: 'button', class: 'btn list-settings', onclick: () => this.openSettings(false) }, '설정')));
 
@@ -164,11 +201,15 @@ export class ListScreen {
   }
 
   toggleTrash() {
-    this.showTrash = !this.showTrash;
-    this.titleEl.textContent = this.showTrash ? '휴지통' : '세대 목록';
-    this.trashButton.textContent = this.showTrash ? '◀ 목록으로' : '휴지통';
-    this.toolbar.hidden = this.showTrash;
+    this._showTrash(!this.showTrash);
     this.refresh();
+  }
+
+  _showTrash(on) {
+    this.showTrash = on;
+    this.titleEl.textContent = on ? '휴지통' : '세대 목록';
+    this.trashButton.textContent = on ? '◀ 목록으로' : '휴지통';
+    this.toolbar.hidden = on;
   }
 
   _filtered() {

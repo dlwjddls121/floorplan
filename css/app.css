@@ -25,9 +25,7 @@
   --radius: 10px;
   --topbar-h: 60px;
   --toolbar-w: 96px;
-  --banner-h: 0px;   /* the update banner's strip (body.has-update) */
 }
-body.has-update { --banner-h: 56px; }
 
 * { box-sizing: border-box; }
 
@@ -109,26 +107,32 @@ button, input { font: inherit; color: inherit; }
   font-size: 17px;
 }
 
-/* ---- update banner ------------------------------------------------------------------- */
-/* A strip above the screen, which moves down by its height (.screen top: --banner-h): it never covers the
-   top bar (↶ / ↷, 검사, 내보내기; review 2026-10-25). [나중에] hides it for this visit (main.js). */
+/* ---- a new version goes in (js/ui/autoupdate.js) ------------------------------------------- */
+/* Over everything (toasts 80), 10 s at most: nothing can be pressed that the reload would cut off. */
 
-.update-banner {
+.update-cover {
   position: fixed;
-  top: 0; left: 0; right: 0;
-  height: var(--banner-h);
-  z-index: 50;
-  display: flex; align-items: center; justify-content: center; gap: 10px;
-  padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
-  background: #FFF8E1;
-  border-bottom: 1px solid #F3D27A;
+  inset: 0;
+  z-index: 100;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+  padding: 24px;
+  background: var(--bg);
+  cursor: progress;
 }
-.update-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
-.update-banner .btn { flex: none; }
+.update-spin {
+  width: 48px; height: 48px;
+  border: 5px solid var(--line);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: update-spin 1s linear infinite;
+}
+.update-text { margin: 0; text-align: center; font-size: 24px; font-weight: 700; line-height: 1.5; word-break: keep-all; }
+.update-text span { display: block; font-size: 18px; font-weight: 500; color: var(--muted); }
+@keyframes update-spin { to { transform: rotate(360deg); } }
 
 /* ---- screens ------------------------------------------------------------------------------ */
 
-.screen { position: fixed; inset: var(--banner-h) 0 0 0; }
+.screen { position: fixed; inset: 0; }
 
 /* ---- list screen -------------------------------------------------------------------------- */
 
@@ -304,9 +308,8 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
    under the system bars, 60 of them the top bar) still shows them all without scrolling the toolbar. Measured
    (2026-12-18, the toolbar under the 60 px top bar): the full sizes need 745 px (1317 × 823: 763 px there); up to
    820 px high they stand closer together; up to 700 px they are smaller as well, 573 px (1316 × 655: 595 px there;
-   1366 × 768 PC, 657 px under Chrome's bars: 597); up to 620 px, and on a screen up to 700 px high while the update
-   banner (56 px) is shown, smaller again, about 516 px (1280 × 720 PC, 593 px under Chrome's bars: 533 px; the
-   tablet with the banner: 539 px; 800 × 600: 540 px). */
+   1366 × 768 PC, 657 px under Chrome's bars: 597); up to 620 px smaller again, about 516 px (1280 × 720 PC, 593 px
+   under Chrome's bars: 533 px; 800 × 600: 540 px). */
 @media (max-height: 820px) {
   .toolbar { gap: 4px; }
   .tool { min-height: 56px; }
@@ -316,10 +319,6 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
   .toolbar { gap: 3px; }
   .tool { min-height: 50px; font-size: 14px; }
   .tool svg { width: 24px; height: 24px; }
-  body.has-update .toolbar { gap: 2px; padding-top: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
-  body.has-update .tool { min-height: 44px; }
-  body.has-update .tool svg { width: 22px; height: 22px; }
-  body.has-update .toolbar-sep { margin: 1px 2px; }
 }
 @media (max-height: 620px) {
   .toolbar { gap: 2px; padding-top: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
@@ -387,7 +386,7 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
 
 .checks-popover {
   position: fixed;
-  top: calc(var(--banner-h) + var(--topbar-h) + 4px);
+  top: calc(var(--topbar-h) + 4px);
   right: 12px;
   z-index: 30;
   width: min(460px, calc(100vw - 24px));
@@ -593,7 +592,7 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
    editor main.js (_placeToasts) sets `top` under the buttons and a shown 설비 / 메모 bar. */
 .toasts {
   position: fixed;
-  top: calc(var(--banner-h) + var(--topbar-h) + 66px);
+  top: calc(var(--topbar-h) + 66px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 80;   /* above every dialog (70), so a message from a dialog's button is seen */
