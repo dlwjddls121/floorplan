@@ -54,7 +54,7 @@
 // A PC has one [저장] (a download into the Downloads folder; a desktop share sheet does not reach Drive).
 
 import { wallPolygons, finishPolygons, exteriorJointPolygons, installDims, buildDimensions, SPLIT_COMPUTED_NOTES, splitComputedNote } from '../core/dims.js';
-import { computePrintLayout, withDpi, SCALES, partDimensions } from '../core/printlayout.js';
+import { computePrintLayout, withDpi, SCALES, SMALLEST_FIT_SCALE, partDimensions } from '../core/printlayout.js';
 import { drawDimensions, layoutDimensions } from './draw-dims.js';
 import { drawLabels, drawRoomNames, isRoomNameLine, drawTitle, drawNotes } from './draw-labels.js';
 import { drawPaperPlanText, paintExterior, trimmedLine } from './render.js';
@@ -92,21 +92,21 @@ export const PDF_NOTE = '인쇄할 때 "실제 크기(100%)"로 인쇄해야 축
 // Every value inside its own room, at most as small as the room heights (user 2026-10-31, ui/render.js; until then
 // a small room's value could stand just outside its outer wall).
 export const NO_DIMS_NOTE = '치수선 대신, 실마다 잰 안쪽 길이를 실 안의 그 벽 옆에 적습니다. 실이 좁으면 글씨를 줄여 적지만, 천장고(H) 글씨보다 작게 하지는 않습니다.';
-// At 1:150 (user 2026-11-01, Q1) and at a scale picked by hand that draws the plan smaller than [자동] does (question 5,
-// 1안, user 2026-11-07; core/printlayout.js paperSmallTexts, core/printlayout.js PAPER_STYLE.smallValuePt) a value with no free
-// spot at the room heights' size is written smaller, down to 6.5 pt, still inside its own room, so NO_DIMS_NOTE's
-// '천장고(H) 글씨보다 작게 하지는 않습니다' is not true there (r4 part B: 13 of D1's 40 values at 자동 1:150; 예시 세대 A,
-// [자동] 1:60, picked at 1:75: 2 values).
-export const NO_DIMS_NOTE_SMALL = '치수선 대신, 실마다 잰 안쪽 길이를 실 안의 그 벽 옆에 적습니다. 실이 좁으면 글씨를 줄여 적고, 1:150에서는 천장고(H) 글씨보다 작게 적기도 합니다.';
+// At the scales under 1:100 (1:150: user 2026-11-01, Q1; 1:120 and 1:200 came with 0.6.9.5) and at a scale picked by hand
+// that draws the plan smaller than [자동] does (question 5, 1안, user 2026-11-07; core/printlayout.js paperSmallTexts,
+// core/printlayout.js PAPER_STYLE.smallValuePt) a value with no free spot at the room heights' size is written smaller,
+// down to 6.5 pt, still inside its own room, so NO_DIMS_NOTE's '천장고(H) 글씨보다 작게 하지는 않습니다' is not true there
+// (r4 part B: 13 of D1's 40 values at 자동 1:150; 예시 세대 A, [자동] 1:60, picked at 1:75: 2 values).
+export const noDimsSmallNote = (scale) => `치수선 대신, 실마다 잰 안쪽 길이를 실 안의 그 벽 옆에 적습니다. 실이 좁으면 글씨를 줄여 적고, 1:${scale}에서는 천장고(H) 글씨보다 작게 적기도 합니다.`;
+export const NO_DIMS_NOTE_SMALL = noDimsSmallNote(150);
 export const NO_DIMS_NOTE_PICKED = '치수선 대신, 실마다 잰 안쪽 길이를 실 안의 그 벽 옆에 적습니다. 실이 좁으면 글씨를 줄여 적고, 자동보다 도면이 작게 나오는 축척을 고르면 천장고(H) 글씨보다 작게 적기도 합니다.';
-// The scale of NO_DIMS_NOTE_SMALL: core/printlayout.js FALLBACK_SCALE (paperSmallTexts; tests/export.test.html
-// checks the notes agree with the printed values).
-export const NO_DIMS_SMALL_SCALE = 150;
 // The 치수선 없이 note for a page printed at 1:scale (the scale [자동] or the one picked: the layout's; layout: its
-// computePrintLayout result, which tells a scale picked by hand smaller than [자동]'s — without it only 1:150 says so).
+// computePrintLayout result, which tells a scale picked by hand smaller than [자동]'s — without it only the scales under
+// 1:100 say so). Under 1:100 it names the scale: 1:120 of a plan [자동] prints at 1:150 is not smaller than [자동]'s.
+// (tests/export.test.html checks the notes agree with the printed values.)
 export function noDimsNote(scale, layout = null) {
   const s = Number(scale);
-  if (s === NO_DIMS_SMALL_SCALE) return NO_DIMS_NOTE_SMALL;
+  if (s > SMALLEST_FIT_SCALE) return noDimsSmallNote(s);
   return paperSmallTexts(s, layout) ? NO_DIMS_NOTE_PICKED : NO_DIMS_NOTE;
 }
 // 외벽 is marked by hand only (core/exterior.js, user 2026-10-25): the notes say how to mark it.
@@ -122,7 +122,7 @@ export const DEFAULT_CHOICES = Object.freeze({
   includeTitle: true,      // 제목 포함 (only when a title exists)
   bothValues: false,       // 양쪽 값 모두 표시
   showMemo: false,         // 메모 포함
-  scale: 'auto',           // 'auto' | 50 | 60 | 75 | 100 | 150
+  scale: 'auto',           // 'auto' | one of SCALES (core/printlayout.js: 20 … 200)
 });
 
 // Whether the handwritten memo is part of the print's content (core/printlayout.js opts.memo): only with

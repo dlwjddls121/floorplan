@@ -6,7 +6,11 @@
 //                      window/door or fixture label, a dimension number in 치수선 보기) moves the text
 //                      (plan §2-7; one undo step; a long press on a moved text offers [위치 되돌리기];
 //                      a fixture's label inside the fixture only once the fixture is selected);
-//                      drag a window/door or a fixture moves it; drag elsewhere pans the view
+//                      drag a window/door or a fixture moves it; drag a wall (its band, not its ends) moves it
+//                      sideways with the walls on its line (core/wallmove.js, user 2026-12-19), also from right
+//                      beside a window/door or fixture that would reach for the press, when the drag goes across
+//                      the wall (_wallBeside); where walls meet, the wall the drag goes across (_mostCrossed); drag
+//                      elsewhere pans the view
 //   room    (실 추가)  drag a rectangle -> ask 가로×세로 -> store.addRectRoom(...)
 //   divider (구역 나누기) stroke -> store.addDivider(p, q, { snapMM }) (a dashed line, no wall)
 //   window / door (창 / 문)  drag a ghost onto a wall, or tap a wall (openings-ui.js OpeningTool)
@@ -29,15 +33,16 @@
 // 창 / 문 tools, and for drags, the wider reach stays). The length panel gets the tap point: the ▶ goes
 // to the room on the tapped side (panel.openEdge { at }). A fixture standing against a wall (a sink) does
 // not hide that wall either: a tap on the wall band or within WALL_FACE_PX of its face opens the wall's
-// length panel, deeper in the fixture's panel (which has [벽 길이 ▶] too). In 설비 and 메모 too, a TAP right on a room
+// length panel, deeper in the fixture's panel (which has [벽 길이 ▶] too). In 선택 a tap opens a wall wherever one is
+// drawn, however thick and however big it is seen (_edgeUnder). In 설비 and 메모 too, a TAP right on a room
 // name opens its name field (the tool gets the gesture only once it moves past the tap distance, so
 // drags and strokes that start on a name still place / write as usual).
 // InputController reports gestures here; this module never touches pointer events itself.
 import { HIT, formatMM } from './theme.js';
 import { roundTo } from './panel.js';
 import { OpeningTool } from './openings-ui.js';
-import { wallThickness, finishBeside } from '../core/dims.js';
-import { normalizeFixture, fixtureBounds } from '../core/fixtures.js';
+import { wallThickness, finishBeside, wallsAt } from '../core/dims.js';
+import { normalizeFixture, fixtureBounds, fixtureAt } from '../core/fixtures.js';
 import { straightenStroke } from '../core/sketch.js';
 
 export const TOOL_NAMES = ['wall', 'select', 'room', 'divider', 'window', 'door', 'fixture', 'light', 'memo', 'eraser'];
@@ -50,6 +55,7 @@ const DRAG_SLOP_PX = 8;
 // The tap distance of input.js (a tap is decided by movement only): a gesture that starts on a room
 // name in 설비 / 메모 goes to that tool once it moves this far.
 const TAP_SLOP_PX = { touch: 12, pen: 8, mouse: 5 };
+const tapSlop = (g) => TAP_SLOP_PX[g.pointerType] || DRAG_SLOP_PX;
 // A press this long on a moved text (no movement) offers to put it back (선택).
 const LONG_PRESS_MS = 600;
 // Room name hit boxes: the text itself (+2 px), or a near miss (+10 px) where no wall is.
@@ -61,6 +67,24 @@ const SHORT_TOUCH_PX = TAP_LIKE_PX;
 // A tap this close past a wall's face (finish included) is a tap on that wall even where a fixture stands
 // against it (at most a third of the fixture's depth, so the fixture itself stays tappable).
 const WALL_FACE_PX = 6;
+// 선택, a drag on a wall: what takes hold of it. The wall band itself; beside it this far past its face, and for a
+// thin wall (a far view) this far from its middle by the pointer; never more than this part of the way to the
+// next wall, so that a drag in the open of a small room moves the view.
+const WALL_GRAB_PX = { face: 4, touch: 11, pen: 7, mouse: 6, part: 1 / 4 };
+// A wall dropped less than this across its line is where it was.
+const WALL_STILL_PX = 3;
+// Walls this near to one direction (the sine between them, as dims.js isStraightOn) are told apart by their place, not
+// by the way of a drag.
+const ONE_LINE_SIN = 0.3;
+// What is said when a dragged wall was not moved (store.lastWallMove.why; 'still': nothing).
+const WALL_ENDS_TEXT = '이 모양은 벽째로 옮길 수 없습니다. 벽 끝을 끌어 옮겨 주세요.';
+const WALL_DRAG_TEXT = {
+  value: '숫자를 넣은 길이라 옮기지 않았습니다. 숫자를 고치면 벽이 옮겨집니다.',
+  corner: '숫자를 넣은 벽에 닿은 사선이라 옮기지 않았습니다. 그 숫자를 지우면 옮길 수 있습니다.',
+  overlap: '그 자리로 옮기면 벽이 다른 벽과 겹치거나 없어집니다. 옮기지 않았습니다.',
+  opening: '벽이 창이나 문의 폭보다 짧아져서 옮기지 않았습니다.',
+  shape: WALL_ENDS_TEXT, angle: WALL_ENDS_TEXT, solve: WALL_ENDS_TEXT,
+};
 // 실 추가: a drag shorter than this on the screen (from corner to corner) is a tap or a slip of the hand,
 // like a wall stroke under TAP_LIKE_PX. No size in mm is too small for a room (user 2026-12-15: there
 // are very small rooms; before, a side under 300 mm was refused): zoomed in, a 50 mm room is dragged as it
@@ -218,8 +242,9 @@ export class ToolController {
         this.active = { kind: 'delegate', to: lt };
       } else if (this.openings.tryStartDrag(g)) {
         // Corner drags keep priority; then a window or door under the pointer is dragged (a TAP is
-        // decided by _tap, where a window/door counts only on its wall band).
-        this.active = { kind: 'opening', drag: true };
+        // decided by _tap, where a window/door counts only on its wall band). From the black wall beside it
+        // (`wall`) the direction decides whose drag it is, as for a fixture below (_settleDrag).
+        this.active = { kind: 'opening', drag: true, wall: this._wallBeside(start, g.pointerType) };
       } else if (fx && fx.hitTest(start)) {
         // A fixture is dragged like in the 설비 tool (a tap opens its panel).
         // A tap right on a room name drawn over the fixture still renames the room (as in the other
@@ -228,10 +253,13 @@ export class ToolController {
         fx.onGestureStart(g);
         this.active = {
           kind: 'delegate', to: fx, nameRoom: this._roomNameAt(start, NAME_PAD_PX.exact),
-          wallTap: !!this._wallFaceAt(start, fx.hitTest(start)),
+          wallTap: !!this._wallFaceAt(start, fx.hitTest(start)), wall: this._wallBeside(start, g.pointerType),
         };
       } else {
-        this.active = { kind: 'pan', nodeId: null, dragging: false };
+        // A wall or 구역 나누기 선 is dragged sideways (a tap opens its length panel, _tap); anywhere else the drag
+        // moves the view. Where walls meet, several may be meant (`walls`): the way of the drag tells (_mostCrossed).
+        const walls = this._wallsNear(start, g.pointerType);
+        this.active = walls.length ? { kind: 'wall', edgeId: walls[0], walls, dragging: false } : { kind: 'pan', nodeId: null, dragging: false };
       }
     } else if (this.tool === 'room') {
       this.active = { kind: 'rect' };
@@ -242,12 +270,13 @@ export class ToolController {
   }
 
   onGestureMove(g) {
-    const a = this.active;
+    let a = this.active;
     if (!a) return;
+    if (a.wall && g.maxMovePx >= tapSlop(g)) a = this._settleDrag(a, g);
     if (a.kind === 'delegate') {
       if (a.pending) {
         // Still a press on a room name: hand the gesture to the tool once it is a drag.
-        if (g.maxMovePx < (TAP_SLOP_PX[g.pointerType] || 8)) return;
+        if (g.maxMovePx < tapSlop(g)) return;
         a.pending = false;
         a.to.onGestureStart(g);
       }
@@ -287,12 +316,22 @@ export class ToolController {
         const at = g.points[g.points.length - 1];
         this.overlay = { ghost: { at, links: this._neighbours(a.nodeId) } };
       }
+    } else if (a.kind === 'wall') {
+      // From where the gesture is no tap any more (a tap opens the length panel).
+      if (g.maxMovePx >= tapSlop(g)) {
+        this._holdWall(a, g);
+        const by = this._wallShift(a.edgeId, g);
+        const wall = by && this.ctx.store().wallMovePreview(a.edgeId, by.dx, by.dy);
+        this.overlay = wall ? { wall } : null;
+      }
     }
     this.ctx.requestRender();
   }
 
   onGestureEnd(g) {
-    const a = this.active;
+    let a = this.active;
+    if (a && a.wall && !g.isTap) a = this._settleDrag(a, g);   // past the tap distance only where it was let go
+    if (a && a.kind === 'wall' && !g.isTap) this._holdWall(a, g);
     this.active = null;
     if (!a) return;
     if (a.kind === 'delegate') {
@@ -383,6 +422,9 @@ export class ToolController {
           this.ctx.toast('그 자리로 옮기면 벽이 다른 벽과 겹치거나 없어집니다. 옮기지 않았습니다.', { type: 'warn' });
         }
       }
+    } else if (a.kind === 'wall') {
+      this.overlay = null;
+      if (a.dragging) this._dropWall(a.edgeId, g);
     }
     this.ctx.requestRender();
   }
@@ -395,6 +437,32 @@ export class ToolController {
     this.openings.onGestureCancel();
     if (this.ctx.panel.mode !== 'rect') this.overlay = null;
     this.ctx.requestRender();
+  }
+
+  // A press on the black wall beside a window, door or fixture (active.wall, _wallBeside): not known yet whose drag it
+  // is. Their tool gets the moves as ever, but the editor draws no preview of it (main.js): it would be gone again
+  // where the wall is the one that moves.
+  get undecided() {
+    return !!(this.active && this.active.wall);
+  }
+
+  // Such a press once it is no tap any more: across the wall it is a drag of the wall from here on, along it one of the
+  // window, door or fixture. → the active gesture
+  _settleDrag(a, g) {
+    const edgeId = a.wall;
+    a.wall = null;
+    if (!this._goesAcross(edgeId, g)) return a;
+    if (a.kind === 'delegate') a.to.onGestureCancel(g);
+    else this.openings.onGestureCancel();
+    this.active = { kind: 'wall', edgeId, dragging: true };
+    return this.active;
+  }
+
+  // A press on walls that is no tap any more has hold of one of them from here on.
+  _holdWall(a, g) {
+    if (a.dragging) return;
+    a.edgeId = this._mostCrossed(a.walls, g);
+    a.dragging = true;
   }
 
   // ---- actions --------------------------------------------------------------------------------
@@ -426,14 +494,14 @@ export class ToolController {
     if (this.openings.tapOnSymbol(world)) return;
     const fx = this.ctx.fixtureTool;
     const hit = fx && fx.hitTest(world);
-    if (hit && !this._wallFaceAt(world, hit)) {
+    let edgeId = hit ? this._wallFaceAt(world, hit) : null;
+    if (hit && !edgeId) {
       fx.openFixture(hit.id);
       return;
     }
-    let edgeId = null;
     let roomId = null;
     try {
-      edgeId = store.edgeAt(world, HIT.edgePx / this.ctx.view.scale + 75);
+      edgeId = edgeId || this._edgeUnder(world);
       if (!edgeId) roomId = store.roomAt(world);
     } catch (err) {
       console.error(err);
@@ -497,6 +565,17 @@ export class ToolController {
       a.diagonal = false;
     }
     return a.diagonal;
+  }
+
+  // The wall goes where it was dropped (one undo step), or nothing is done and one line says why.
+  _dropWall(edgeId, g) {
+    const by = this._wallShift(edgeId, g);
+    if (!by || (by.dx === 0 && by.dy === 0)) return;
+    const store = this.ctx.store();
+    let moved = true;
+    this.ctx.command(() => { moved = store.moveWall(edgeId, by.dx, by.dy); }, '벽 옮기기');
+    const why = !moved && store.lastWallMove ? store.lastWallMove.why : null;
+    if (why && WALL_DRAG_TEXT[why]) this.ctx.toast(WALL_DRAG_TEXT[why], { type: 'warn', ms: 4000 });
   }
 
   _finishDivider(g) {
@@ -580,12 +659,41 @@ export class ToolController {
     }
   }
 
+  // The wall or 구역 나누기 선 a tap here opens: the nearest middle line within HIT.edgePx of a 150 mm wall's face. 선택: where
+  // none is that near, the nearest of the walls drawn here (the rim of a thick wall seen big opened the room, or nothing
+  // at all outside; 2026-12-20). → edge id | null
+  _edgeUnder(world) {
+    const near = this.ctx.store().edgeAt(world, HIT.edgePx / this.ctx.view.scale + 75);
+    return near || (this.tool === 'select' && this._wallsOn(world)[0]) || null;
+  }
+
+  // The walls drawn at a point, the nearest first (dims.js wallsAt) → [edge id]
+  _wallsOn(world) {
+    const { project, derived } = this.ctx.store();
+    try {
+      return wallsAt(project, derived, world);
+    } catch (err) {
+      console.error(err);
+      return [];
+    }
+  }
+
+  // The wall a tap beside a fixture (or on one standing against it) opens: _wallFaceNear; 선택: also the nearest of the
+  // walls drawn here (a thick wall's rim, the corner past a wall's end) where no window, door or fixture lies over
+  // them. (Just past the end of a window _tap still opens the window.) → edgeId | null
+  _wallFaceAt(world, fixture = null) {
+    const near = this._wallFaceNear(world, fixture);
+    if (near || this.tool !== 'select' || !world) return near;
+    if (fixtureAt(this.ctx.store().project, world) || this.openings.symbolAt(world, { along: 0, across: 0 })) return null;
+    return this._wallsOn(world)[0] || null;
+  }
+
   // The wall under a tap on its band or within WALL_FACE_PX past its face (the finish of that side
   // included), on either side, between the wall's ends; null elsewhere. `fixture` (the one under the tap):
   // the strip is at most a third of its depth across the wall, and an in-wall one (벽 속에 넣기) keeps its
   // own box. A sink standing against the 예시 세대 A 방3 | 주방 wall took 12–16 of 21 taps meant for that wall's
   // length (a blind 2800 went into the sink's 가로). → edgeId | null
-  _wallFaceAt(world, fixture = null) {
+  _wallFaceNear(world, fixture = null) {
     const store = this.ctx.store();
     const k = this.ctx.view.scale;
     if (!world || !(k > 0)) return null;
@@ -618,6 +726,132 @@ export class ToolController {
       if (f.inWall && world.x >= b.minX && world.x <= b.maxX && world.y >= b.minY && world.y <= b.maxY) return null;
     }
     return Math.abs(across) <= face + strip ? edgeId : null;
+  }
+
+  // 선택: what a drag from here may take hold of: on the black every wall drawn here and the one a tap opens, which may be
+  // a thinner one beside this place (the rim of a thick wall: its middle line is nearer); else the wall or 구역 나누기 선
+  // within reach (_wallNear). → [edge id], the nearest first
+  _wallsNear(world, pointerType) {
+    const on = this._wallsOn(world);
+    if (!on.length) {
+      const id = this._wallNear(world, pointerType);
+      return id ? [id] : [];
+    }
+    const store = this.ctx.store(), tapped = this._edgeUnder(world);
+    const e = on.includes(tapped) ? null : store.project.edges.find((x) => x.id === tapped);
+    return e && e.kind !== 'divider' ? [tapped, ...on] : on;
+  }
+
+  // 선택: the wall or 구역 나누기 선 a drag from here takes hold of (WALL_GRAB_PX) → edge id | null
+  _wallNear(world, pointerType) {
+    const { project, derived } = this.ctx.store();
+    const k = this.ctx.view.scale;
+    if (!world || !(k > 0)) return null;
+    const nodes = new Map(project.nodes.map((n) => [n.id, n]));
+    const least = (WALL_GRAB_PX[pointerType] || WALL_GRAB_PX.mouse) / k, past = WALL_GRAB_PX.face / k;
+    let best = null;
+    for (const e of project.edges || []) {
+      const A = nodes.get(e.a), B = nodes.get(e.b);
+      const dx = A && B ? B.x - A.x : 0, dy = A && B ? B.y - A.y : 0, L = Math.hypot(dx, dy);
+      if (!(L > 0)) continue;
+      const along = ((world.x - A.x) * dx + (world.y - A.y) * dy) / L;
+      if (along < 0 || along > L) continue;
+      // > 0: the left of a → b, as dims.finishBeside counts it.
+      const across = ((world.x - A.x) * dy - (world.y - A.y) * dx) / L;
+      let face = wallThickness(e, project, derived) / 2;
+      const reach = () => Math.max(past, least - face);
+      if (Math.abs(across) > face + reach() + 200) continue;   // 200: more than any finish layer
+      const fin = finishBeside(project, derived, e.id);
+      face += Math.max(0, (across >= 0 ? fin.left : fin.right) || 0);
+      const out = Math.abs(across) - face;                     // past the band
+      if (best && out >= best.out) continue;
+      if (out > 0) {
+        if (out > reach()) continue;
+        const s = across >= 0 ? 1 : -1;
+        const foot = { x: A.x + (dx * along) / L, y: A.y + (dy * along) / L };
+        const free = this._openBeside(project, derived, nodes, e, foot, { x: (s * dy) / L, y: (-s * dx) / L }) - face;
+        if (out > free * WALL_GRAB_PX.part) continue;
+      }
+      best = { id: e.id, out };
+    }
+    return best ? best.id : null;
+  }
+
+  // 선택: a press that a window, door or fixture reaches for (openings.tryStartDrag, fixtureTool.hitTest) although a
+  // tap there opens the wall (_tap): the wall a drag across it moves. null where the drag is theirs whichever way it
+  // goes: on the window or door itself, in a fixture's box (the strip along the wall's face too), past the wall's reach.
+  // It is the wall the tap opens; where that one is not drawn here, the nearest that is, else the one within reach.
+  _wallBeside(world, pointerType) {
+    const store = this.ctx.store(), fx = this.ctx.fixtureTool;
+    if (this.openings.symbolAt(world) || fixtureAt(store.project, world)) return null;
+    const hit = fx && fx.hitTest(world);
+    if (hit && !this._wallFaceAt(world, hit)) return null;
+    const tapped = this._edgeUnder(world);
+    if (!tapped) return null;
+    const on = this._wallsOn(world);
+    return on.length ? (on.includes(tapped) ? tapped : on[0]) : this._wallNear(world, pointerType);
+  }
+
+  // The way a drag set out: from the press to the first point where it was no tap any more (world mm)
+  _wayOut(g) {
+    const s0 = g.screen[0], slop = tapSlop(g);
+    const i = g.screen.findIndex((s) => Math.hypot(s.x - s0.x, s.y - s0.y) >= slop);
+    const p = g.points[0], q = g.points[i < 0 ? g.points.length - 1 : i];
+    return { x: q.x - p.x, y: q.y - p.y };
+  }
+
+  // Did the drag set out across wall edgeId rather than along it? (At just 45° to the wall: along it.)
+  _goesAcross(edgeId, g) {
+    const n = this._acrossWall(edgeId), d = this._wayOut(g);
+    return !!n && Math.abs(d.x * n.x + d.y * n.y) > Math.abs(d.x * n.y - d.y * n.x);
+  }
+
+  // Of the walls `ids` (_wallsNear) where the drag began (a corner, a T, a crossing), the one it set out across most; of
+  // those on one line the first, which a tap opens. → edge id
+  _mostCrossed(ids, g) {
+    if (ids.length < 2) return ids[0];
+    const d = this._wayOut(g);
+    const n = ids.map((id) => this._acrossWall(id) || { x: 0, y: 0 });
+    const by = n.map((v) => Math.abs(d.x * v.x + d.y * v.y));
+    const most = n[by.indexOf(Math.max(...by))];
+    return ids[n.findIndex((v) => (v.x || v.y) && Math.abs(v.x * most.y - v.y * most.x) < ONE_LINE_SIN)] || ids[0];
+  }
+
+  // The unit vector across wall edgeId | null (the wall is gone)
+  _acrossWall(edgeId) {
+    const { project } = this.ctx.store();
+    const e = (project.edges || []).find((x) => x.id === edgeId);
+    const A = e && project.nodes.find((n) => n.id === e.a), B = e && project.nodes.find((n) => n.id === e.b);
+    if (!A || !B) return null;
+    const L = Math.hypot(B.x - A.x, B.y - A.y) || 1;
+    return { x: -(B.y - A.y) / L, y: (B.x - A.x) / L };
+  }
+
+  // From point `foot` of wall e straight across it along `n` (unit): how far (mm) to the face of the next wall.
+  _openBeside(project, derived, nodes, e, foot, n) {
+    let free = Infinity;
+    for (const f of project.edges || []) {
+      const P = nodes.get(f.a), Q = nodes.get(f.b);
+      if (f === e || !P || !Q) continue;
+      const ex = Q.x - P.x, ey = Q.y - P.y;
+      const den = n.x * ey - n.y * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((P.x - foot.x) * ey - (P.y - foot.y) * ex) / den;       // along n
+      const q = ((P.x - foot.x) * n.y - (P.y - foot.y) * n.x) / den;     // along f, 0..1
+      if (t <= 1 || q < 0 || q > 1) continue;
+      free = Math.min(free, t - wallThickness(f, project, derived) / 2);
+    }
+    return free;
+  }
+
+  // How far the drag takes wall edgeId: the finger's way across it, { dx, dy } mm (0, 0 within WALL_STILL_PX of
+  // where it was) | null (the wall is gone)
+  _wallShift(edgeId, g) {
+    const n = this._acrossWall(edgeId);
+    if (!n) return null;
+    const p = g.points[0], q = g.points[g.points.length - 1];
+    const off = (q.x - p.x) * n.x + (q.y - p.y) * n.y;
+    return Math.abs(off) * this.ctx.view.scale < WALL_STILL_PX ? { dx: 0, dy: 0 } : { dx: off * n.x, dy: off * n.y };
   }
 
   _nodeNear(world) {

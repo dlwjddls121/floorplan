@@ -47,6 +47,7 @@ export const COLORS = {
   ink: '#37474F',               // live stroke preview
   inkDiagonal: '#E8710A',       // live stroke once the long-press (diagonal) mode is on
   preview: '#1A73E8',           // rectangle preview, drag ghost
+  dragFrom: '#80868B',          // dashed: where a dragged wall was (선택, 벽 끌기)
   exterior: '#D32F2F',          // 외벽 (외벽 보기, [출력] 종류 외벽 표시; core/exterior.js): prints dark gray in black and white
 };
 

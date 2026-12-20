@@ -90,12 +90,23 @@ function work(doc) {
   // A new corner never takes an id a detached room or a waiting value still names (round 4: after two walls
   // were erased, the wall drawn next took the first one's corner ids, the detached room's outline followed
   // them to the new wall, and the room did not come back when its wall was drawn again: its name was lost).
-  const held = nodes.map((n) => n.id);
-  for (const r of doc.detachedRooms || []) for (const id of (r && r.nodeIds) || []) held.push(id);
-  for (const m of doc.detachedMeasures || []) if (m) held.push(m.from, m.to);
-  w.nodeCounter = Number(nextId('n', held).slice(1)) - 1;
+  w.nodeCounter = Number(nextId('n', heldNodeIds(doc)).slice(1)) - 1;
   w.edgeCounter = Number(nextId('e', edges).slice(1)) - 1;
   return w;
+}
+
+function heldNodeIds(doc) {
+  const held = (doc.nodes || []).map((n) => n.id);
+  for (const r of doc.detachedRooms || []) for (const id of (r && r.nodeIds) || []) held.push(id);
+  for (const m of doc.detachedMeasures || []) if (m) held.push(m.from, m.to);
+  return held;
+}
+
+// New corner and wall ids for an edit made outside this module (core/wallmove.js), by the same rule as above.
+// → { node() → id, edge() → id }
+export function idCounters(doc) {
+  let n = Number(nextId('n', heldNodeIds(doc)).slice(1)) - 1, e = Number(nextId('e', doc.edges || []).slice(1)) - 1;
+  return { node: () => 'n' + (n += 1), edge: () => 'e' + (e += 1) };
 }
 
 function finish(w) {

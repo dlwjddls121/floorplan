@@ -166,10 +166,11 @@ export class OpeningTool {
     return true;
   }
 
-  // The opening whose symbol in the wall band (SYMBOL_TAP_PX) lies under a world point. → id | null
-  symbolAt(world) {
+  // The opening whose symbol in the wall band lies under a world point, or within `px` of it (0: in its gap itself).
+  // → id | null
+  symbolAt(world, px = SYMBOL_TAP_PX) {
     const store = this.ctx.store();
-    return openingOnBand(store.project, store.derived, world, this._mm(SYMBOL_TAP_PX.along), this._mm(SYMBOL_TAP_PX.across));
+    return openingOnBand(store.project, store.derived, world, this._mm(px.along), this._mm(px.across));
   }
 
   // Draw the ghost (call after renderPlan / drawOpenings, with the same opts).

@@ -67,7 +67,7 @@ function placeFor(ctx, project, derived, opts) {
     offsetWorldPerPaperMM: opts.offsetScale > 0 ? opts.offsetScale : undefined,
     // The plain boxes' inner outline (draw-fixtures.js): their labels keep inside it.
     fixtureInner: opts.paper ? fixtureInnerLineMM({ worldPerPaperMM: U.worldPerPaperMM }) : fixtureInnerLineMM({ pxPerMM: opts.pxPerMM }),
-    // Paper at 1:150 and at a scale picked by hand smaller than [자동]'s: a window / door label with no clear spot down
+    // Paper under 1:100 and at a scale picked by hand smaller than [자동]'s: a window / door label with no clear spot down
     // to 70 % may be smaller still where that makes it clear (printlayout.js paperSmallTexts).
     tinyOpenings: !!opts.paper && paperSmallTexts(opts.paper.scale, opts.layout),
   });

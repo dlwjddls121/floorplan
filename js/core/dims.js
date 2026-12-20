@@ -51,7 +51,7 @@
 //     assumed thickness between them; computed dims carry `byWall` / `wallGap` (tap text names the wall).
 
 import { cornerCoeffs, islandWall } from './solver.js';
-import { pointInPolygon, segmentIntersection } from './geom.js';
+import { pointInPolygon, projectPointToSegment, segmentIntersection } from './geom.js';
 import { measureSideKey } from './rooms.js';
 import { twoSideKey, resolvedKeys } from './checkkeys.js';
 
@@ -146,6 +146,45 @@ function wallItems(project, derived) {
     }
   }
   return { items, byNode };
+}
+
+// The walls drawn at a point: wherever wallPolygons or finishPolygons put ink, the nearest middle line first (equally near,
+// as both walls of a corner are from outside it: in the list's order, as graph.js nearestEdge picks). Where walls meet,
+// their ink is one black area, although a mitred joint is shared out among them and a finish layer stops at the next wall:
+// every wall counts there whose band (with its finish), run on through the joint to the far face of the walls it meets,
+// covers the point. → [edgeId]
+export function wallsAt(project, derived, p) {
+  const inked = new Set();
+  for (const w of wallPolygons(project, derived)) if (pointInPolygon(p, w.points)) inked.add(w.edgeId);
+  for (const f of finishPolygons(project, derived)) if (pointInPolygon(p, f.points)) for (const id of f.edgeIds) inked.add(id);
+  if (!inked.size) return [];
+  const { items, byNode } = wallItems(project, derived);
+  const finishes = new Map();
+  const finishOf = (id) => {
+    if (!finishes.has(id)) finishes.set(id, finishBeside(project, derived, id));
+    return finishes.get(id);
+  };
+  const out = [];
+  for (const it of items) {
+    const { a, b, t, edge } = it;
+    const L = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!(L > 1e-6) || !(t > 0)) continue;
+    if (!inked.has(edge.id)) {
+      const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+      const along = (p.x - a.x) * ux + (p.y - a.y) * uy;
+      const across = (p.x - a.x) * uy - (p.y - a.y) * ux;   // > 0: the left of a → b, as finishBeside counts it
+      const past = (nodeId) => (byNode.get(nodeId) || []).reduce((m, o) => {
+        if (o === it || !(o.t > 0) || isStraightOn(o, ux, uy)) return m;
+        const f = finishOf(o.edge.id);
+        return Math.max(m, o.t / 2 + Math.max(f.left, f.right));
+      }, 0);
+      const f = finishOf(edge.id);
+      if (Math.abs(across) > t / 2 + (across >= 0 ? f.left : f.right)) continue;
+      if (along < -past(edge.a) || along > L + past(edge.b)) continue;
+    }
+    out.push({ id: edge.id, dist: Math.round(projectPointToSegment(p, a, b).dist * 1000) });
+  }
+  return out.sort((q, r) => q.dist - r.dist).map((w) => w.id);
 }
 
 // 외벽 (core/exterior.js; the red of ui/render.js paintExterior, on screen and on paper): the extra outlines

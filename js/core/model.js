@@ -21,6 +21,7 @@ import { installDims, wallThickness } from './dims.js';
 import { installRotate } from './rotate.js';
 import { installErase, carryMerged } from './erase.js';
 import { installExterior, withExteriorMarksOnly } from './exterior.js';
+import { installWallMove } from './wallmove.js';
 import { twoSideKey } from './checkkeys.js';
 
 export const DEFAULT_SETTINGS = Object.freeze({ extWall: 150, intWall: 100, twoSideTolerance: 300, closureTolerance: 300 });
@@ -361,6 +362,7 @@ function onSide(m, roomId, side) {
 // opts.reuseFaces: the command did not move the plan as a whole (not 도면 돌리기): when the wall graph
 //   is the one prevDerived was found on (graphKey), its faces and rooms are kept as they are.
 // opts.prevProject: the project before this command (which values it changed, for 'fold' warnings).
+// opts.given { faces, faceRoom } (벽 끌어 옮기기, core/wallmove.js): the faces and the room of each are known.
 // → { project, derived, dropped, detachedNow }
 //   dropped: measures that are gone for good; detachedNow: measures that lost their side in this edit
 //   and are kept in project.detachedMeasures (DESIGN.md §7.7)
@@ -373,7 +375,10 @@ function derive(project, prevDerived, opts = {}) {
   // detached (예시 세대 A test 2026-10-18, A15 2900). So the faces of the unchanged graph are reused.
   const key = graphKey(project);
   let faces0 = null, match = null;
-  if (opts.reuseFaces && prevDerived && prevDerived.graphKey === key) {
+  if (opts.given) {
+    faces0 = opts.given.faces;
+    match = { rooms: (project.rooms || []).slice(), faceRoom: opts.given.faceRoom, created: [], merged: [], dropped: [], revived: [] };
+  } else if (opts.reuseFaces && prevDerived && prevDerived.graphKey === key) {
     faces0 = reusedFaces(project, prevDerived);
     match = faces0 && sameRooms(project, prevDerived, faces0.length);
   }
@@ -465,6 +470,8 @@ function derive(project, prevDerived, opts = {}) {
   // rectangle is anywhere along its middle line, and the search picks one by the rounding). When the
   // corners are kept exactly, the stored sketch scale is kept too: the reopened plan is the stored plan.
   // opts.keepCorners (deriveOpened): the corners as stored, however far the solve would move them.
+  // (opts.given: the corners as the solve itself puts them, before they are kept: core/wallmove.js.)
+  const free = opts.given ? new Map([...sol.positions].map(([id, q]) => [id, { x: q.x, y: q.y }])) : null;
   let held = opts.holdPlace ? holdSolvedPlace(pre.nodes, sol.positions, opts.keepCorners ? Infinity : HOLD_KEEP_MM) : null;
   // opts.opened (DocStore constructor, replaceProject: deriveOpened): a household whose values contradict
   // the walls (walls pressed together or crossing) can have two solved plans, each the solve of the other:
@@ -585,7 +592,7 @@ function derive(project, prevDerived, opts = {}) {
     notes: { splitComputed: computedMeasures.length > 0 },
     timeMs: t1 - t0,
   };
-  return { project: solved, derived, dropped: att.dropped, detachedNow: att.detachedNow, held };
+  return { project: solved, derived, dropped: att.dropped, detachedNow: att.detachedNow, held, free };
 }
 
 // A household opened as stored (DocStore constructor, replaceProject). Its stored corners are normally a
@@ -1948,6 +1955,7 @@ export class DocStore {
     // come back by themselves when the side is drawn again.
     this.lastDetached = [];
     this.lastMoveProblem = null;
+    this.lastWallMove = null;
     this._pendingDropped = null;
     // Opened as stored: the solved corners stay exactly where they are (derive holdPlace).
     const r = deriveOpened(withoutRemovedFields(project || createProject()));
@@ -2045,6 +2053,32 @@ export class DocStore {
       project = runDeriveHooks(prevProject, r.project, r.derived, prevDerived);
     }
     return { project, derived: r.derived, dropped: r.dropped, detachedNow: r.detachedNow };
+  }
+
+  // One step of a wall drag (core/wallmove.js moveWall) from state prev to `project`, whose corners are where the
+  // drag puts them: they stay exactly there, the numbers are worked out for them, and what follows the plan
+  // (windows and doors, fixtures, lights, memo, moved texts) follows this step as it follows any edit.
+  // given: { faces, faceRoom }. → { project, derived, free (the solve's own corners), dropped, detached }
+  _deriveSlide(project, prev, given) {
+    const opts = { prevProject: prev.project, given, holdPlace: true, keepCorners: true };
+    let r = derive(project, prev.derived, opts);
+    let next = reconcileOpenings(prev.project, runDeriveHooks(prev.project, r.project, r.derived, prev.derived), prev.derived);
+    if (hasValues(next) && openingBoundsKey(r.project) !== openingBoundsKey(next)) {
+      r = derive({ ...project, openings: next.openings }, prev.derived, opts);
+      next = runDeriveHooks(prev.project, r.project, r.derived, prev.derived);
+    }
+    return { project: next, derived: r.derived, free: r.free, dropped: r.dropped, detached: r.detachedNow };
+  }
+
+  // A state worked out by a command itself, as ONE undo step (the end of _commit). state: { project, derived }
+  _commitState(type, state, { dropped = [], detached = [], detail = {} } = {}) {
+    this._undo.push(this._state);
+    if (this._undo.length > UNDO_LIMIT) this._undo.splice(0, this._undo.length - UNDO_LIMIT);
+    this._redo = [];
+    this._state = { project: { ...state.project, modifiedAt: nowIso() }, derived: state.derived };
+    this.lastDropped = dropped;
+    this.lastDetached = detached;
+    this._notify({ type, dropped, detached, roomChanges: state.derived.roomChanges, ...detail });
   }
 
   // Re-derive after the whole plan moved rigidly (core/rotate.js 도면 돌리기): against movedPrev (the old
@@ -2674,6 +2708,7 @@ function runDeriveHooks(prevProject, nextProject, nextDerived, prevDerived = nul
 //   rotate.js    rotatePlan (도면 돌리기; NOT an undo step: it turns the history with the plan)
 //   erase.js     eraseItems (지우개: walls, windows / doors, fixtures, memo in one undo step), lastErased
 //   exterior.js  setWallExterior, toggleWallExterior (외벽 marked by hand on one wall)
+//   wallmove.js  moveWall, wallMovePreview (벽 끌어 옮기기: one undo step, or nothing), lastWallMove
 // The 확인 완료 commands (checks-full.js installChecks) are installed by main.js, because
 // checks-full.js imports this module.
 installOpenings(DocStore);
@@ -2684,6 +2719,7 @@ installDims(DocStore);
 installRotate(DocStore);
 installErase(DocStore);
 installExterior(DocStore);
+installWallMove(DocStore, { clashes: wallClashes, withSplits });
 
 // ---- internal helpers ----------------------------------------------------------------------------
 

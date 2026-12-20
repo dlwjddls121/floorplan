@@ -460,7 +460,7 @@ const CROWDED_STEP_MM = 0.25;
 // (terms) out of all of them (all); a print's labels weigh each spot against the boxes near it only. Tests read it.)
 export const costStats = { calls: 0, terms: 0, all: 0 };
 const MIN_OPENING_SCALE = 0.7;
-// Paper at 1:150 and at a scale picked by hand smaller than [자동]'s (opts.tinyOpenings, printlayout.js paperSmallTexts;
+// Paper under 1:100 and at a scale picked by hand smaller than [자동]'s (opts.tinyOpenings, printlayout.js paperSmallTexts;
 // question 5, 1안): a window / door label with no spot clear of the walls and the other texts down to 70 % may be smaller
 // still, these sizes in turn (of the 8.8 pt), where that makes it clear; with none such the least overlap as before.
 export const OPENING_TINY_SCALES = [0.6, 0.5];
@@ -472,7 +472,8 @@ const OPENING_REPLACE_PASSES = 3;
 const LABEL_FINISH_PAPER_MM = 0.1;
 
 // An obstacle with `points` (a door's swing, doorSwingShapes) counts by its real outline, not its box.
-function obstacleCost(box, obstacles, pad = 0) {
+// limit: the sum stops once it is past it (a caller asking only whether the box is clear).
+function obstacleCost(box, obstacles, pad = 0, limit = Infinity) {
   let s = 0;
   for (const ob of obstacles) {
     let a = overlapArea(box, ob, pad);
@@ -480,6 +481,7 @@ function obstacleCost(box, obstacles, pad = 0) {
       a = polygonBoxArea(ob.points, { minX: box.minX - pad, minY: box.minY - pad, maxX: box.maxX + pad, maxY: box.maxY + pad });
     }
     if (a > 0) s += (ob.weight > 0 ? ob.weight : ob.column ? 100 : 1) * a;
+    if (s > limit) break;
   }
   return s;
 }
@@ -492,6 +494,9 @@ function obstacleCost(box, obstacles, pad = 0) {
 // middle of the polygon's free width and of its free height through it. In a strip the box only just
 // fits across, the grid stepped over the one line where it fits (recheck 2026-10-25: 예시 세대 A turned, the
 // '베란다1' name left its 950 mm strip for the corner where its small window's label belongs).
+// opts.clearOnly: the caller takes a clear spot only, so a blocked one is left as soon as it is known to be blocked
+// (0.6.9.5, 1:200: the names making room for the window / door labels of a big household were half of its time). With
+// no clear spot the cost is past LABEL_COST_EPS as before, the point not the one of the least overlap.
 const POLY_CROSSINGS = new WeakMap(); // polygon → Map(axis + line → sorted crossings), see findFreeSpot
 export function findFreeSpot(poly, w, h, start, obstacles, opts = {}) {
   const margin = opts.margin > 0 ? opts.margin : 0;
@@ -507,27 +512,33 @@ export function findFreeSpot(poly, w, h, start, obstacles, opts = {}) {
   }
   const reachRings = pb ? Math.ceil(Math.max(start.x - pb.minX, pb.maxX - start.x, start.y - pb.minY, pb.maxY - start.y) / step) + 1 : Infinity;
   const maxRing = Math.min(opts.maxRing > 0 ? opts.maxRing : 24, Math.max(0, reachRings));
-  const inside = (c) => !poly || (!(pb && (c.x - hw < pb.minX || c.x + hw > pb.maxX || c.y - hh < pb.minY || c.y + hh > pb.maxY))
+  const leaves = (c) => !!pb && (c.x - hw < pb.minX || c.x + hw > pb.maxX || c.y - hh < pb.minY || c.y + hh > pb.maxY);
+  const inside = (c) => !poly || (!leaves(c)
     && [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]].every(([sx, sy]) => pointInPolygon({ x: c.x + sx * hw, y: c.y + sy * hh }, poly)));
-  const costAt = (c) => obstacleCost({ minX: c.x - w / 2, minY: c.y - h / 2, maxX: c.x + w / 2, maxY: c.y + h / 2 }, obstacles, pad);
+  const costAt = (c, obs = obstacles, limit = Infinity) => obstacleCost({ minX: c.x - w / 2, minY: c.y - h / 2, maxX: c.x + w / 2, maxY: c.y + h / 2 }, obs, pad, limit);
+  // The obstacles that reach into the polygon's box: no other touches a spot inside it (each would add 0).
+  const near = pb ? obstacles.filter((ob) => ob.maxX + pad >= pb.minX && ob.minX - pad <= pb.maxX && ob.maxY + pad >= pb.minY && ob.minY - pad <= pb.maxY) : obstacles;
   let best = null;
   const consider = (c) => {
+    if (opts.clearOnly) return !leaves(c) && costAt(c, near, LABEL_COST_EPS) <= LABEL_COST_EPS && inside(c);
     if (!inside(c)) return false;
-    const cost = costAt(c);
+    const cost = costAt(c, near);
     const d = Math.hypot(c.x - start.x, c.y - start.y);
     if (!best || cost < best.cost - LABEL_COST_EPS || (Math.abs(cost - best.cost) <= LABEL_COST_EPS && d < best.d)) best = { x: c.x, y: c.y, cost, d };
     return cost <= LABEL_COST_EPS;
   };
   // The polygon's crossings along each grid row / column, once (the grid repeats them: final review
   // 2026-10-28, a crowded 1:150 spent most of its 0.5–1.3 s scanning the same lines again).
+  // (Kept as the pairs a line runs inside between; a grid row / column k of this search looks its line up once.)
   let crossings = POLY_CROSSINGS.get(poly);
   if (!crossings && poly) { crossings = new Map(); POLY_CROSSINGS.set(poly, crossings); }
-  const scan = (c, axis) => {
+  const rows = { x: new Map(), y: new Map() };
+  const pairsOn = (c, axis) => {
     const across = axis === 'x' ? 'y' : 'x';
     const key = axis + c[across];
-    let xs = crossings.get(key);
-    if (!xs) {
-      xs = [];
+    let pairs = crossings.get(key);
+    if (!pairs) {
+      const xs = [];
       for (let i = 0; i < poly.length; i++) {
         const a = poly[i], b = poly[(i + 1) % poly.length];
         if ((a[across] - c[across]) * (b[across] - c[across]) < 0) {
@@ -536,34 +547,43 @@ export function findFreeSpot(poly, w, h, start, obstacles, opts = {}) {
         }
       }
       xs.sort((u, v) => u - v);
-      crossings.set(key, xs);
+      pairs = [];
+      for (let i = 0; i + 1 < xs.length; i += 2) pairs.push([xs[i], xs[i + 1]]);
+      crossings.set(key, pairs);
     }
-    for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i] <= c[axis] && c[axis] <= xs[i + 1]) return [xs[i], xs[i + 1]];
+    return pairs;
+  };
+  const scan = (c, axis, k) => {
+    let pairs = rows[axis].get(k);
+    if (!pairs) { pairs = pairsOn(c, axis); rows[axis].set(k, pairs); }
+    for (const q of pairs) if (q[0] <= c[axis] && c[axis] <= q[1]) return q;
     return null;
   };
-  const centred = (c) => {
+  // (blocked, clearOnly: the pairs whose middle is known to be blocked; it is the same point for the whole row / column.)
+  const blocked = new Set();
+  const centred = (c, i, j) => {
     if (!opts.centre || !poly) return [c];
     if (pb && (c.x < pb.minX || c.x > pb.maxX || c.y < pb.minY || c.y > pb.maxY)) return [c];
     const out = [c];
-    const ex = scan(c, 'x'), ey = scan(c, 'y');
-    if (ex) out.push({ x: (ex[0] + ex[1]) / 2, y: c.y });
-    if (ey) out.push({ x: c.x, y: (ey[0] + ey[1]) / 2 });
+    const ex = scan(c, 'x', j), ey = scan(c, 'y', i);
+    if (ex && !blocked.has(ex)) out.push({ x: (ex[0] + ex[1]) / 2, y: c.y, of: ex });
+    if (ey && !blocked.has(ey)) out.push({ x: c.x, y: (ey[0] + ey[1]) / 2, of: ey });
     return out;
   };
   // Ring 0 is the start itself. Without opts.centre the first ring with a clear point gives the spot;
   // with it, a moved point can lie anywhere along its line, so the nearest clear point so far is taken
   // once no later ring can hold a nearer one (ring r + 1 lies at least (r + 1) × step away).
-  let near = null;
+  let found1 = null;
   for (let r = 0; r <= maxRing; r++) {
     let found = null, foundD = Infinity;
     for (let i = -r; i <= r; i++) {
       for (let j = -r; j <= r; j++) {
         if (Math.max(Math.abs(i), Math.abs(j)) !== r) continue;
-        for (const c of centred({ x: start.x + i * step, y: start.y + j * step })) {
+        for (const c of centred({ x: start.x + i * step, y: start.y + j * step }, i, j)) {
           if (consider(c)) {
             const d = Math.hypot(c.x - start.x, c.y - start.y);
             if (d < foundD - LABEL_TIE_MM) { found = c; foundD = d; }
-          }
+          } else if (opts.clearOnly && c.of) blocked.add(c.of);
         }
       }
     }
@@ -571,10 +591,12 @@ export function findFreeSpot(poly, w, h, start, obstacles, opts = {}) {
       if (found) return { x: found.x, y: found.y, cost: 0 };
       continue;
     }
-    if (found && (!near || foundD < near.d - LABEL_TIE_MM)) near = { x: found.x, y: found.y, d: foundD };
-    if (near && near.d <= (r + 1) * step + LABEL_TIE_MM) return { x: near.x, y: near.y, cost: 0 };
+    if (found && (!found1 || foundD < found1.d - LABEL_TIE_MM)) found1 = { x: found.x, y: found.y, d: foundD };
+    if (found1 && found1.d <= (r + 1) * step + LABEL_TIE_MM) return { x: found1.x, y: found1.y, cost: 0 };
   }
-  if (near) return { x: near.x, y: near.y, cost: 0 };
+  if (found1) return { x: found1.x, y: found1.y, cost: 0 };
+  // (clearOnly, the start clear of the obstacles but not inside: the whole search says whether any spot is inside.)
+  if (opts.clearOnly && costAt(start) <= LABEL_COST_EPS) return findFreeSpot(poly, w, h, start, obstacles, { ...opts, clearOnly: false });
   return best ? { x: best.x, y: best.y, cost: best.cost } : { x: start.x, y: start.y, cost: costAt(start) };
 }
 
@@ -1047,7 +1069,7 @@ export function nameSpotClear(poly, start, bw, bh, obstacles, opts = {}) {
     if (move === 'grid') {
       for (const t of tries) {
         // The grid knows plain obstacles: every label's spots count there (then the check above).
-        const g = findFreeSpot(poly, bw, bh, start, t.obstacles.concat(spotBoxes(t.groups)), { margin: t.margin, pad: t.pad, step: opts.step, centre: true });
+        const g = findFreeSpot(poly, bw, bh, start, t.obstacles.concat(spotBoxes(t.groups)), { margin: t.margin, pad: t.pad, step: opts.step, centre: true, clearOnly: true });
         if (g.cost <= LABEL_COST_EPS && fits(g, t)) return { x: g.x, y: g.y };
       }
       continue;
@@ -1769,7 +1791,7 @@ export function placeLabels(project, derived, opts = {}) {
       const bb = block(ls);
       const box0 = aabb(p.x, p.y, bb.w, bb.h, rot);
       const bw = box0.maxX - box0.minX, bh = box0.maxY - box0.minY;
-      let spot = findFreeSpot(poly, bw, bh, p, obst, { margin, step: Math.max(bh / 3, 0.5 * wppm), centre: true });
+      let spot = findFreeSpot(poly, bw, bh, p, obst, { margin, step: Math.max(bh / 3, 0.5 * wppm), centre: true, clearOnly: !!opt.clearOnly });
       if (spot.cost > LABEL_COST_EPS && lightsHere.length) {
         const s2 = besideLights(poly, bw, bh, p, lightsHere, obst, margin);
         if (s2) spot = { x: s2.x, y: s2.y, cost: 0 };

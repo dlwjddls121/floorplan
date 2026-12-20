@@ -168,10 +168,11 @@ function layer(fn, ctx, name) {
 
 // Transient tool feedback on top of the plan (screen only).
 //   overlay = { stroke: { points, held }, rect: { a, b, label }, ghost: { at, links: [points] },
-//               line: { a, b } }
+//               line: { a, b }, wall: core/wallmove.js movedWalls (a wall being dragged) }
 export function renderOverlay(ctx, view, overlay) {
   if (!overlay) return;
   ctx.save();
+  if (overlay.wall) drawWallMove(ctx, view, overlay.wall);
   if (overlay.stroke && overlay.stroke.points.length > 1) {
     const pts = overlay.stroke.points.map((p) => view.toScreen(p));
     ctx.strokeStyle = overlay.stroke.held ? COLORS.inkDiagonal : COLORS.ink;
@@ -229,6 +230,76 @@ export function renderOverlay(ctx, view, overlay) {
     drawNodeMark(ctx, view, overlay.ghost.at, COLORS.preview);
   }
   ctx.restore();
+}
+
+// 벽 끌기 (선택): the walls that move together, at their new place, and what the walls at their ends gain, in
+// COLORS.preview. Where a wall would no longer be, its band is cleared and its line stays dashed (the picture shown to
+// the user 2026-12-19: 점선 = 옮기기 전). A wall that cannot go there at all (mv.to empty) is only coloured.
+function drawWallMove(ctx, view, mv) {
+  const W = view.width || ctx.canvas.width, H = view.height || ctx.canvas.height;
+  const outlines = (walls) => walls.map((w) => w.points).filter(Boolean);
+  const trace = (pts) => {
+    pts.forEach((p, i) => {
+      const s = view.toScreen(p);
+      if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y);
+    });
+    ctx.closePath();
+  };
+  const fill = (polys, color) => {
+    if (!polys.length) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    polys.forEach(trace);
+    ctx.fill('nonzero');
+  };
+  const line = (w, color, width, dash = []) => {
+    const a = view.toScreen(w.a), b = view.toScreen(w.b);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  };
+  if (!mv.to.length) {
+    fill(outlines(mv.from), COLORS.preview);
+    for (const w of mv.from) line(w, COLORS.preview, 3, w.kind === 'divider' ? DIVIDER_DASH_PX : []);
+    return;
+  }
+  const gone = mv.from.concat(mv.was.filter((w) => !w.same)), come = mv.to.concat(mv.links);
+  const more = mv.links.filter((w) => !w.same);
+  const box = boxOf([].concat(...gone.concat(mv.to, more).map((w) => w.points || [w.a, w.b])));
+  // Everything drawn next stays out of these walls (only those near the change matter).
+  const outside = (walls) => {
+    for (const pts of outlines(walls)) {
+      const b = boxOf(pts);
+      if (b.maxX < box.minX || b.minX > box.maxX || b.maxY < box.minY || b.minY > box.maxY) continue;
+      ctx.beginPath();
+      ctx.rect(-1, -1, W + 2, H + 2);
+      trace(pts);
+      ctx.clip('evenodd');
+    }
+  };
+  ctx.save();
+  outside(come.concat(mv.stay));
+  fill(outlines(gone).concat(mv.finish), COLORS.canvasBg);
+  // With the faint rim the edges of the old band would leave.
+  ctx.strokeStyle = COLORS.canvasBg;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  for (const w of gone) if (w.kind === 'divider') line(w, COLORS.canvasBg, LINES.divider + 2);
+  for (const w of gone) line(w, COLORS.dragFrom, LINES.preview, [6, 5]);
+  ctx.restore();
+  ctx.save();
+  outside(mv.was.concat(mv.stay));
+  fill(outlines(more), COLORS.preview);
+  ctx.restore();
+  for (const w of more) if (w.kind === 'divider') line(w, COLORS.preview, 2, DIVIDER_DASH_PX);
+  fill(outlines(mv.to), COLORS.preview);
+  // Never thinner than this: a thin wall on a far view.
+  for (const w of mv.to) line(w, COLORS.preview, w.kind === 'divider' ? 2 : 3, w.kind === 'divider' ? DIVIDER_DASH_PX : []);
 }
 
 // ---- helpers ---------------------------------------------------------------------------------
@@ -748,8 +819,8 @@ const PAPER_VALUE_PASSES = [
 const PAPER_VALUE_RELAXED = [{ walls: true, reserve: true, best: true, loose: true, labels: true }];
 // Paper: what a text may cover of a fixture's middle in its passes before the relaxed ones (paper mm²): a sliver.
 const PAPER_CORE_MAX_MM2 = 1.5;
-// Paper (user 2026-11-01, Q1): at 1:150, a per-side value with no free spot at the room heights' size
-// (PAPER_STYLE.heightPt) may be smaller, these sizes in pt in turn, still inside its own room; (question 5, 1안) the same
+// Paper (user 2026-11-01, Q1): at 1:150 (every scale under 1:100), a per-side value with no free spot at the room
+// heights' size (PAPER_STYLE.heightPt) may be smaller, these sizes in pt in turn, still inside its own room; (question 5, 1안) the same
 // at a scale picked by hand from 1:75 that draws the plan smaller than [자동] does (o.paperText.small,
 // printlayout.js paperSmallTexts). Every other print keeps the room heights' size as the smallest.
 // (The sizes: PAPER_STYLE.smallValuePt, core/printlayout.js, with the other paper sizes.)
@@ -795,7 +866,7 @@ const PAPER_NAME_PASSES = [
 // outlines. C4's '목문 800*2000' still takes its 5.2 pt spot above its door, from group 7.)
 // ('yieldRepair': with the fixtures' labels yielding, one or two texts in the way moved to other spots of theirs, as
 // 'repair'; C4: the 욕실 door's label beyond its own swing, so that the 세탁실 door's label stays above its door.)
-// Group 4 (o.paperText.small: 1:150 and a scale picked by hand smaller than [자동]'s; question 5, 1안): the attached
+// Group 4 (o.paperText.small: under 1:100 and at a scale picked by hand smaller than [자동]'s; question 5, 1안): the attached
 // spots smaller still (OPENING_TINY_SCALES in turn), after every other spot, also with a single value moved along its
 // wall at its size (displace); never in the least overlap (fallback).
 const PAPER_LABEL_STEPS = [
@@ -1022,7 +1093,7 @@ export function layoutScreenText(ctx, view, project, derived, geo, font, o) {
   // Paper: gaps in paper mm at the print scale (PAPER_TEXT_GAP_MM, PAPER_LINE_GAP_MM).
   const gwp = paper ? o.paperText.gapWorldPerPaperMM : 0;
   // Paper: may a value or a window / door label with no free spot get smaller than usual (PAPER_STYLE.smallValuePt,
-  // OPENING_TINY_SCALES)? 1:150, and a scale picked by hand smaller than [자동]'s (drawPaperPlanText).
+  // OPENING_TINY_SCALES)? Under 1:100, and at a scale picked by hand smaller than [자동]'s (drawPaperPlanText).
   const smallOk = paper && (o.paperText.small != null ? !!o.paperText.small : paperSmallTexts(gwp));
   const add = (it) => {
     it.order = order++;

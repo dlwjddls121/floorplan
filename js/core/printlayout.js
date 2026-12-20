@@ -1,7 +1,7 @@
 // A4 print layout (stage C; plan §7 "축척과 인쇄"). Pure functions, no DOM.
 //
 //   computePrintLayout(project, derived, options) → layout
-//     options: { scale: 'auto' | 50 | 60 | 75 | 100 | 150, dpi = 300, noteLines = 0,
+//     options: { scale: 'auto' | one of SCALES, dpi = 300, noteLines = 0,
 //                orientation: 'auto' (default) | 'portrait' | 'landscape', memo (default true: the
 //                memo strokes are part of the content) }
 //     layout:  { scale, autoScale, offsetScale (the editor's automatic scale: no memo, either paper
@@ -17,7 +17,8 @@
 //   dimension rows, the dimensions of diagonal sides (dims.js rule 7, placed by layoutAlignedDims as
 //   draw-dims.js places them), labels, title band and notes band fits the A4 page inside 10 mm margins; if none
 //   fits, 1:150 with `warning` (plan: "1:100으로도 안 들어가면 1:150을 쓰고 알려 줍니다"); `overflow`
-//   when even that does not fit. A manual scale is used as given (overflow tells whether it fits).
+//   when even that does not fit. A manual scale (SCALES, 1:20 … 1:200) is used as given (overflow tells whether it
+//   fits).
 // - Paper orientation (user 2026-10-18 "가로 종이로 자동"): A4 portrait or landscape, whichever prints
 //   the plan larger (the larger scale); at the same scale a plan wider than tall (with its dimension
 //   rows) lies on landscape, a taller one stands on portrait. With a scale picked by hand: the
@@ -31,7 +32,7 @@
 //   printed off the paper), and takes no room when it is not (recheck 2026-10-25: an unprinted memo
 //   shrank the print to 1:75 / 1:100).
 
-import { buildDimensions, placeChainTexts, formatDimValue, DIM_SIDES, layoutAlignedDims, wallPolygons, chainObstacles, boxOf, rotatedRectParts } from './dims.js';
+import { buildDimensions, placeChainTexts, formatDimValue, DIM_SIDES, layoutAlignedDims, wallPolygons, chainObstacles, boxOf, rotatedRect, rotatedRectParts } from './dims.js';
 import { placeLabels, estimateTextWidth, fixtureObstacles } from './labels.js';
 import { placeOpening, slidingLeaves, normalizeOpening } from './openings.js';
 import { validMemo, memoPaperWidth, memoGroups } from './memo.js';
@@ -344,17 +345,24 @@ export const A4_MM = { w: 210, h: 297 };
 export const A4_LANDSCAPE_MM = { w: 297, h: 210 };
 export const PRINT_MARGIN_MM = 10;
 export const AUTO_SCALES = [50, 60, 75, 100];
+export const SMALLEST_FIT_SCALE = AUTO_SCALES[AUTO_SCALES.length - 1];   // 1:100; the scales under it: paperSmallTexts
 export const FALLBACK_SCALE = 150;
-export const SCALES = [50, 60, 75, 100, 150];
+// The scales to pick by hand (user 2026-12-19 "축적좀 더 다양하게 해줘"; until 0.6.9.4 the automatic ones only).
+// [자동] keeps its own list, AUTO_SCALES and FALLBACK_SCALE (user 2026-12-19 "추천대로 ㄱ"): a print whose scale is not
+// picked, and the texts moved by hand (offsetScale), are as before.
+export const SCALES = [20, 25, 30, 40, 50, 60, 75, 80, 100, 120, 150, 200];
 export const PT_MM = 25.4 / 72;
 
 // Paper (question 5, 1안 '자리가 없을 때만 더 작게'): the prints whose texts may get smaller than their usual smallest
 // size where no spot keeps the rules (치수선 없이 per-side values to 7.5 / 6.5 pt, PAPER_STYLE.smallValuePt;
-// window / door labels under 70 %, core/labels.js OPENING_TINY_SCALES): 1:150, and a scale picked by hand from 1:75
-// that draws the plan smaller than [자동] does (layout.autoBest). Every other print keeps its sizes (the automatic
-// one at 1:50–1:100 too, and the same scale picked by hand). layout: computePrintLayout's (optional). → bool
+// window / door labels under 70 %, core/labels.js OPENING_TINY_SCALES): every scale under 1:100 (1:120, 1:150, 1:200),
+// and a scale picked by hand from 1:75 that draws the plan smaller than [자동] does (layout.autoBest). Every other print
+// keeps its sizes (the automatic one at 1:50–1:100 too, and the same scale picked by hand). layout:
+// computePrintLayout's (optional). → bool
+// (1:120 of a plan that [자동] prints at 1:150: larger than [자동]'s, but a value needing 6.5 pt at 1:150 has room for
+// 8.1 pt there, not for the usual smallest 8.8 pt. At 1:100 it has room for 9.8 pt.)
 export function paperSmallTexts(scale, layout = null) {
-  if (scale === FALLBACK_SCALE) return true;
+  if (scale > SMALLEST_FIT_SCALE) return true;
   return !!(layout && layout.manual && scale >= 75 && layout.autoBest > 0 && scale > layout.autoBest);
 }
 
@@ -371,7 +379,7 @@ export const PAPER_STYLE = {
   dimClearMM: 1,         // clearance between numbers and lines
   namePt: 12.3, heightPt: 8.8, openingPt: 8.8, fixturePt: 8.8,
   valuePt: 10.5,         // 종류 '치수선 없이': each side's value inside the room (ui/render.js)
-  // 치수선 없이, where paperSmallTexts allows it (1:150, a scale picked by hand smaller than [자동]): a value with no free
+  // 치수선 없이, where paperSmallTexts allows it (under 1:100, a scale picked by hand smaller than [자동]): a value with no free
   // spot at heightPt may be these sizes in turn (user 2026-11-01 Q1 / 2026-11-07 1안; ui/render.js addValues).
   smallValuePt: [7.5, 6.5],
   titlePt: 14, titleGapMM: 4,
@@ -398,7 +406,9 @@ export function notesBandMM(lines) {
 // Extent of everything except the title and notes, relative to the plan's outer wall faces, at one
 // scale. opts.memo === false leaves the memo strokes out (they are counted by default); opts.labels ===
 // false leaves the room / window / door / fixture labels out (they only ever add to the box, and placing
-// them is the slow part: computePrintLayout tries a scale's labels only when the rest fits). For one part of a
+// them is the slow part: computePrintLayout tries a scale's labels only when the rest fits). opts.offsetScale (a scale
+// picked by hand that draws the plan larger than the editor's): the labels and numbers moved by hand where they are printed,
+// their offsets converted at that scale; without it at `scale`, and the moved numbers not looked at. For one part of a
 // plan of several (partsExtent): opts.keepOrder (placeRowTexts), opts.pieces (partPieces).
 // → { box: { minX, minY, maxX, maxY } in paper mm with the plan's top-left outer corner at 0,0,
 //      planW, planH, rows, bounds, pieces (opts.pieces) } (a plan of separately drawn parts: partsExtent's, with its parts)
@@ -417,6 +427,12 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
   };
   const S = PAPER_STYLE;
   const textH = S.dimTextPt * PT_MM;
+  const numberWidth = (d) => estimateTextWidth(d.text || formatDimValue(d.value), S.dimTextPt) * PT_MM;
+  // A dimension's number moved by hand: { x, y } world mm (opts.offsetScale) | null.
+  const movedBy = (d) => {
+    const off = opts.offsetScale > 0 && project.labelOffsets ? project.labelOffsets[`dim:${d.key}`] : null;
+    return off ? { x: (Number(off.dx) || 0) * opts.offsetScale, y: (Number(off.dy) || 0) * opts.offsetScale } : null;
+  };
   const rows = {};
   // Each side's first row as draw-dims.js draws it (past an outward door's swing: chainFirstRows).
   const firsts = chainFirstRows(project, derived, scale, b);
@@ -424,7 +440,7 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
   // keeps clear of the other chain's numbers there), with estimated widths; none on the plan side of a line.
   const texts = placeChainTexts(dims, {
     k, arrow: S.dimArrowMM, gap: 1, first: firsts, firstDefault: S.dimLineMM, row: S.dimRowMM, textGap: S.dimTextGapMM, text: textH,
-    textWidth: (d) => estimateTextWidth(d.text || formatDimValue(d.value), S.dimTextPt) * PT_MM, allowFlip: () => false, keepOrder: opts.keepOrder,
+    textWidth: numberWidth, allowFlip: () => false, keepOrder: opts.keepOrder,
   });
   for (const chain of dims.chains) {
     const n = chain.rows.length;
@@ -436,16 +452,27 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
     if (chain.side === 'left') grow(-reach, 0, 0, planH);
     if (chain.side === 'right') grow(planW, 0, planW + reach, planH);
     // Numbers moved beside short spans may stick out along the chain.
-    const origin = chain.side === 'top' || chain.side === 'bottom' ? b.minX : b.minY;
-    for (const row of chain.rows) {
+    const flat = chain.side === 'top' || chain.side === 'bottom';
+    const origin = flat ? b.minX : b.minY;
+    chain.rows.forEach((row, r) => {
       for (const d of row) {
         const p = texts.get(d);
         if (!p) continue;
         const lo = (p.center - p.half - origin) * k, hi = (p.center + p.half - origin) * k;
-        if (chain.side === 'top' || chain.side === 'bottom') grow(lo, 0, hi, 0);
+        if (flat) grow(lo, 0, hi, 0);
         else grow(0, lo, 0, hi);
+        // (One moved by hand: from the middle of its line, along and across it, as draw-dims.js writes it.)
+        const by = movedBy(d);
+        if (!by) continue;
+        const mid = ((d.drawA != null ? d.drawA : d.a) + (d.drawB != null ? d.drawB : d.b)) / 2;
+        const at = (mid + (flat ? by.x : by.y) - origin) * k, half = numberWidth(d) / 2;
+        const out = (firsts[chain.side] > 0 ? firsts[chain.side] : S.dimLineMM) + r * S.dimRowMM + S.dimTextGapMM + textH / 2;
+        const face = chain.side === 'bottom' ? planH + out : chain.side === 'right' ? planW + out : -out;
+        const across = face + (flat ? by.y : by.x) * k;
+        if (flat) grow(at - half, across - textH / 2, at + half, across + textH / 2);
+        else grow(across - textH / 2, at - half, across + textH / 2, at + half);
       }
-    }
+    });
   }
   for (const side of DIM_SIDES) if (!(side in rows)) rows[side] = 0;
   // Dimensions of diagonal sides (dims.js rule 7), placed as draw-dims.js places them.
@@ -453,13 +480,16 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
   if (dims.aligned && dims.aligned.length) {
     aligned = layoutAlignedDims(dims, {
       wpu: scale, S: paperDimSizes(),
-      textWidth: (d) => estimateTextWidth(d.text || formatDimValue(d.value), S.dimTextPt) * PT_MM,
+      textWidth: numberWidth,
       walls: wallPolygons(project, derived),
       obstacles: dimObstacles(project, derived, LIGHT_STYLE.paperMM * scale),
       firsts, keepOrder: opts.keepOrder,
     });
     for (const a of aligned) {
-      for (const p of [a.p1, a.p2, ...a.ext.flat(), ...a.textPoly]) {
+      // (A number moved by hand: from the middle of the side's face, as draw-dims.js writes it.)
+      const by = movedBy(a.dim);
+      const moved = by ? rotatedRect({ x: (a.dim.A.x + a.dim.B.x) / 2 + by.x, y: (a.dim.A.y + a.dim.B.y) / 2 + by.y }, a.text.angle, a.text.w * scale, a.text.h * scale) : [];
+      for (const p of [a.p1, a.p2, ...a.ext.flat(), ...a.textPoly, ...moved]) {
         const x = (p.x - b.minX) * k, y = (p.y - b.minY) * k;
         grow(x, y, x, y);
       }
@@ -470,7 +500,7 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
   if (opts.labels !== false) {
     labels = placeLabels(project, derived, {
       fonts: { name: S.namePt, height: S.heightPt, opening: S.openingPt, fixture: S.fixturePt },
-      worldPerUnit: PT_MM * scale, worldPerPaperMM: scale,
+      worldPerUnit: PT_MM * scale, worldPerPaperMM: scale, offsetWorldPerPaperMM: opts.offsetScale,
     });
     for (const l of labels) grow((l.box.minX - b.minX) * k, (l.box.minY - b.minY) * k, (l.box.maxX - b.minX) * k, (l.box.maxY - b.minY) * k);
   }
@@ -575,16 +605,18 @@ export function computePrintLayout(project, derived, options = {}) {
   // and the file of the same household reuse it.)
   const shared = sharedExtents(project, derived);
   const extentsOf = (memo) => {
-    const key = (s, labels) => `${s}|${memo ? 1 : 0}|${labels ? 1 : 0}`;
-    const at = (s, labels) => {
-      const k = key(s, labels);
+    const key = (s, labels, moved = 0) => `${s}|${memo ? 1 : 0}|${labels ? 1 : 0}${moved ? `|${moved}` : ''}`;
+    const at = (s, labels, moved = 0) => {
+      const k = key(s, labels, moved);
       if (!shared.has(k)) {
         if (labels) { layoutStats.labelExtents++; if (s === FALLBACK_SCALE) layoutStats.fallbackExtents++; }
-        shared.set(k, contentExtent(project, derived, s, dims, labels ? { memo } : { memo, labels: false }));
+        const opts = moved ? { memo, offsetScale: moved } : { memo };
+        shared.set(k, contentExtent(project, derived, s, dims, labels ? opts : { ...opts, labels: false }));
       }
       return shared.get(k);
     };
     const full = (s) => at(s, true);
+    full.moved = (s, offsetScale) => at(s, true, offsetScale);
     full.quick = (s, fitsAny) => {
       if (shared.has(key(s, true))) return shared.get(key(s, true));
       const b = at(s, false);
@@ -653,13 +685,20 @@ export function computePrintLayout(project, derived, options = {}) {
     offsetScale = editorAuto(bare.get(A4_MM).autoScale, bare.get(A4_LANDSCAPE_MM).autoScale);
   }
 
+  // A scale picked by hand that draws the plan larger than the editor's does (since 0.6.9.5 one may fit: 1:20 … 1:40 where
+  // [자동] prints 1:50) takes the texts moved by hand further out with the plan, so they are counted where they are printed:
+  // at 1:25 a window's label moved outside the plan was printed 26 mm past the print area, the page said to fit. (A plan
+  // drawn smaller counts them as before, at its own scale: further out than they are printed, never off the paper.)
+  const movedTexts = Object.keys((project && project.labelOffsets) || {}).some((k) => k !== 'title');
+  const manualExtent = () => (movedTexts && offsetScale > manual ? extentAt.moved(manual, offsetScale) : extentAt(manual));
+
   // The page, its orientation and the plan's place on it (paper mm, any dpi). With the automatic scale the
   // scale is known without it, so it is worked out when the layout is first read (see lazyLayout).
   const placeOnPage = () => {
     const fitOn = (page, orientation) => {
       const { printRect, area, fits } = areaOn(page);
       const { autoScale, autoExt } = autos.get(page) || { autoScale: FALLBACK_SCALE, autoExt: null };
-      const ext = manual ? (dims && extentAt(manual)) : autoExt;
+      const ext = manual ? (dims && manualExtent()) : autoExt;
       return { page, orientation, printRect, area, autoScale, ext, overflow: ext ? !fits(ext) : false };
     };
     const portrait = autos.has(A4_MM) ? fitOn(A4_MM, 'portrait') : null;

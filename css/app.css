@@ -482,6 +482,33 @@ body:has(#editor:not([hidden])) .app-version { display: none; }
 .field-empty { color: var(--soon); font-weight: 500; }
 .field-sub { font-size: 12px; color: var(--muted); }
 .field-flag { font-size: 12px; font-weight: 700; color: var(--warn); }
+/* [3858 넣기] beside the active field: the length the room's other values give (core/givenlength.js). */
+.field-given {
+  min-height: 56px;
+  padding: 0 14px;
+  border: 2px solid var(--accent);
+  background: #E6F1FA;
+  color: #00548F;
+  font-size: 18px;
+  font-weight: 700;
+}
+.field-given:active:not(:disabled) { background: #CBE2F4; }
+/* No room for it in the row (panel.js _fitGiven): narrower fields, the room names in two lines. */
+.field-row-tight, .field-row-tight .field-wrap { column-gap: 6px; }
+.field-row-tight .field, .field-row-tight .field-given { flex: none; }
+.field-row-tight .field:not(.field-active) { min-width: 96px; padding: 4px 12px; }
+.field-row-tight .field-given { padding: 0 10px; }
+.field-row-tight .field-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 80px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: keep-all;
+  line-height: 1.25;
+}
 
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .chip {

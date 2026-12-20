@@ -1,5 +1,6 @@
 // Bottom panels of the editor (dev/DESIGN.md §5, plan §2-4, §4):
-//   - length panel + numpad for a tapped wall ("방1 쪽 [ 2,900 ] / 거실 쪽 [      ]")
+//   - length panel + numpad for a tapped wall ("방1 쪽 [ 2,900 ] / 거실 쪽 [      ]"); a side that the room's
+//     other values fix has [3858 넣기] beside its field, which puts that length in (core/givenlength.js)
 //   - wall-thickness entry (the [두께] button)
 //   - the [외벽] switch of a wall (core/exterior.js: on / off for this wall piece, marked by hand only)
 //   - room panel (the current name with [이름 바꾸기] (on-screen keyboard), name presets with
@@ -14,6 +15,7 @@ import { sidesForEdge, measureSideKey } from '../core/rooms.js';
 import { resolvedKeys, residualCheckNow } from '../core/checkkeys.js';
 import { wallThickness } from '../core/openings.js';
 import { exteriorInfo } from '../core/exterior.js';
+import { givenLength } from '../core/givenlength.js';
 import { ROOM_PRESETS, formatMM, TIMING } from './theme.js';
 import { fieldFocusOk, penWroteInto, penOverMark } from './input.js';
 
@@ -608,6 +610,13 @@ export class PanelController {
     this._advance(f.roomId, f.sideKey);
   }
 
+  // [3858 넣기]: the same as typing the number on the numpad and pressing [확인 ▶].
+  _enterGiven(mm) {
+    this.buffer.reset('');
+    for (const digit of String(mm)) this.buffer.key(digit, true);
+    this._confirmLength();
+  }
+
   // Run a command that re-solves the plan while the view keeps anchor() (a world point, computed
   // before and after the command) on the same screen spot (ctx.holdView, main.js). → run()'s result
   _hold(anchor, run) {
@@ -1066,7 +1075,20 @@ export class PanelController {
     else body = this._renderRect();
     this._body = body;
     this.host.replaceChildren(body);
+    this._fitGiven(body.querySelector('.field-given'));
     this.ctx.onChange();
+  }
+
+  // [3858 넣기] never makes the panel higher or pushes the buttons below down: where the row would take one more
+  // line with it, or be too wide (a wall with three rooms, a screen held upright), its fields move closer together.
+  _fitGiven(button) {
+    if (!button) return;
+    const row = button.closest('.field-row');
+    const high = row.offsetHeight, wide = row.scrollWidth > row.clientWidth;
+    button.hidden = true;
+    const without = row.offsetHeight;
+    button.hidden = false;
+    row.classList.toggle('field-row-tight', wide || high > without);
   }
 
   // [✕ 닫기] puts in what was typed and not confirmed, as a tap elsewhere, Android back and the ✕ of the
@@ -1143,11 +1165,17 @@ export class PanelController {
             : '나눈 위치로 계산한 값 · 재면 바꾸세요';
         }
       }
+      // The length the values typed in the room give this side, for the button beside the active field (user
+      // 2026-12-19: "맞은편 값으로 정해짐 근처에 3858 … 클릭하면 바로 입력되도록"). Not while a number is being typed.
+      const given = active && !text && !(m && m.value != null)
+        ? givenLength(store.project, store.derived, f.roomId, f.sideKey) : null;
       if (!text && !needs(f.roomId, f.sideKey)) {
         // Fixed without its own value: by the opposite side in an h / v room; next to a diagonal side
         // (a diagonal fixed by the walls around it, or a side a measured diagonal fixes) by the others.
         sub = f.side && f.side.allDivider ? '구역 나누기 선: 안 넣어도 됨'
           : roomHasDiagonal(store, f.roomId) ? '다른 벽 값으로 정해짐' : '맞은편 값으로 정해짐';
+      } else if (given != null) {
+        sub = '넣은 값들로 정해짐';   // the sum or difference of values (an L-shaped room): no one side faces it
       } else if (!text && active) {
         const info = safeSideInfo(store, f.roomId, f.sideKey);
         if (info && info.currentInnerLength) sub = `그림 길이 약 ${formatMM(roundTo(info.currentInnerLength, 10))}`;
@@ -1174,7 +1202,8 @@ export class PanelController {
             this.buffer.reset('');
             this._render();
           },
-        })));
+        }),
+        given != null ? el('button', { type: 'button', class: 'btn field-given', onclick: () => this._enterGiven(given) }, `${given} 넣기`) : null));
     });
 
     const f = s.fields[s.active];

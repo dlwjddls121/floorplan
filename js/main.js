@@ -1878,8 +1878,11 @@ class Editor {
     }
     renderOverlay(ctx, this.view, this.tools.overlay);
     try {
-      this.tools.openings.drawOverlay(ctx, openingOpts);
-      this.fixtureTool.drawOverlay(ctx, fixtureOpts);
+      // While a press beside a window, door or fixture may still turn into a wall drag, no preview of theirs.
+      if (!this.tools.undecided) {
+        this.tools.openings.drawOverlay(ctx, openingOpts);
+        this.fixtureTool.drawOverlay(ctx, fixtureOpts);
+      }
       this.memoTool.drawOverlay(ctx, memoOpts);
       this.lightTool.drawOverlay(ctx, base);
       // 지우개: what the rub so far will erase, in red, over everything.
