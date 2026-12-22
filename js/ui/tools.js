@@ -38,7 +38,7 @@
 // name opens its name field (the tool gets the gesture only once it moves past the tap distance, so
 // drags and strokes that start on a name still place / write as usual).
 // InputController reports gestures here; this module never touches pointer events itself.
-import { HIT, formatMM } from './theme.js';
+import { HIT, formatMM, formatPlain } from './theme.js';
 import { roundTo } from './panel.js';
 import { OpeningTool } from './openings-ui.js';
 import { wallThickness, finishBeside, wallsAt } from '../core/dims.js';
@@ -79,12 +79,14 @@ const ONE_LINE_SIN = 0.3;
 // What is said when a dragged wall was not moved (store.lastWallMove.why; 'still': nothing).
 const WALL_ENDS_TEXT = '이 모양은 벽째로 옮길 수 없습니다. 벽 끝을 끌어 옮겨 주세요.';
 const WALL_DRAG_TEXT = {
-  value: '숫자를 넣은 길이라 옮기지 않았습니다. 숫자를 고치면 벽이 옮겨집니다.',
   corner: '숫자를 넣은 벽에 닿은 사선이라 옮기지 않았습니다. 그 숫자를 지우면 옮길 수 있습니다.',
   overlap: '그 자리로 옮기면 벽이 다른 벽과 겹치거나 없어집니다. 옮기지 않았습니다.',
   opening: '벽이 창이나 문의 폭보다 짧아져서 옮기지 않았습니다.',
-  shape: WALL_ENDS_TEXT, angle: WALL_ENDS_TEXT, solve: WALL_ENDS_TEXT,
+  shape: WALL_ENDS_TEXT, solve: WALL_ENDS_TEXT,
 };
+// A dragged wall takes the typed numbers of its rooms along (store.lastWallMove.values); at most this many are named.
+const WALL_NUMBERS = 3;
+const NODE_HELD_TEXT = '숫자로 정해진 모서리라 옮겨지지 않았습니다. 벽을 끌거나 숫자를 고쳐 주세요.';
 // 실 추가: a drag shorter than this on the screen (from corner to corner) is a tap or a slip of the hand,
 // like a wall stroke under TAP_LIKE_PX. No size in mm is too small for a room (user 2026-12-15: there
 // are very small rooms; before, a side under 300 mm was refused): zoomed in, a 50 mm room is dragged as it
@@ -415,11 +417,14 @@ export class ToolController {
       if (a.dragging) {
         const at = g.points[g.points.length - 1];
         const store = this.ctx.store();
+        const before = store.project;
         let moved = true;
         // A loose wall end dropped on a wall or corner joins it (#12) within the same 18 px the pen snaps.
         this.ctx.command(() => { moved = store.moveNode(a.nodeId, at.x, at.y, { snapMM: this.snapMM() }); }, '모서리 옮기기');
         if (!moved && store.lastMoveProblem) {
           this.ctx.toast('그 자리로 옮기면 벽이 다른 벽과 겹치거나 없어집니다. 옮기지 않았습니다.', { type: 'warn' });
+        } else if (moved && nodeStayed(before, store.project, a.nodeId, at, this.ctx.view.scale)) {
+          this.ctx.toast(NODE_HELD_TEXT, { type: 'warn', ms: 4000 });
         }
       }
     } else if (a.kind === 'wall') {
@@ -567,15 +572,17 @@ export class ToolController {
     return a.diagonal;
   }
 
-  // The wall goes where it was dropped (one undo step), or nothing is done and one line says why.
+  // The wall goes where it was dropped, the typed numbers with it (one undo step; one line says which), or nothing is done
+  // and one line says why.
   _dropWall(edgeId, g) {
     const by = this._wallShift(edgeId, g);
     if (!by || (by.dx === 0 && by.dy === 0)) return;
     const store = this.ctx.store();
     let moved = true;
     this.ctx.command(() => { moved = store.moveWall(edgeId, by.dx, by.dy); }, '벽 옮기기');
-    const why = !moved && store.lastWallMove ? store.lastWallMove.why : null;
-    if (why && WALL_DRAG_TEXT[why]) this.ctx.toast(WALL_DRAG_TEXT[why], { type: 'warn', ms: 4000 });
+    const { why, values } = store.lastWallMove || {};
+    if (!moved && WALL_DRAG_TEXT[why]) this.ctx.toast(WALL_DRAG_TEXT[why], { type: 'warn', ms: 4000 });
+    else if (moved && values && values.length) this.ctx.toast(wallNumbersText(values), { type: 'ok', ms: 5000 });
   }
 
   _finishDivider(g) {
@@ -879,4 +886,22 @@ export class ToolController {
 
 function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
+}
+
+// Corner nodeId was dropped at `at`: did nothing move, because typed numbers hold it? (moveNode says true then too.) By
+// the corners before and after, to a tenth of the way: walls may have got some mm thicker, and the whole plan may have
+// shifted. → bool
+function nodeStayed(before, after, nodeId, at, scale) {
+  const was = new Map(before.nodes.map((n) => [n.id, n])), p = was.get(nodeId), q = after.nodes.find((n) => n.id === nodeId);
+  const way = p ? Math.hypot(at.x - p.x, at.y - p.y) : 0;
+  if (!q || way * scale < WALL_STILL_PX || after.nodes.length !== was.size || !(before.measures || []).some((m) => m.value > 0)) return false;
+  return after.nodes.every((n) => { const o = was.get(n.id); return !!o && Math.hypot(n.x - o.x - (q.x - p.x), n.y - o.y - (q.y - p.y)) < way / 10; });
+}
+
+// The typed numbers a dragged wall took along ([{ was, now }]), each pair once, the largest change first.
+function wallNumbersText(values) {
+  const pairs = [...new Map(values.map((v) => [`${v.was} ${v.now}`, v])).values()].sort((p, q) => Math.abs(q.now - q.was) - Math.abs(p.now - p.was));
+  const more = pairs.length - WALL_NUMBERS;
+  const said = pairs.slice(0, WALL_NUMBERS).map((v) => `${formatPlain(v.was)} → ${formatPlain(v.now)}`).join(', ');
+  return `숫자도 바뀌었습니다: ${said}${more > 0 ? ` 외 ${more}개` : ''} (되돌리기 ↶)`;
 }

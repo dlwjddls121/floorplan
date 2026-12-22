@@ -2,10 +2,11 @@
 // engine of the 선택 tool's wall drag. Pure functions + a DocStore mixin; the gesture itself is ui/tools.js.
 //
 //   wallRun(project, edgeId)                         the walls that move together with one wall
-//   planWallMove(project, edgeId, dx, dy)            where every corner of that run goes, and what it passes
+//   planWallMove(project, edgeId, dx, dy, derived)   where every corner of that run goes, and what it passes
 //   movedWalls(project, plan, derived)               the walls before and after it (the preview draws them)
 //   DocStore.prototype.wallMovePreview(id, dx, dy)   → movedWalls of a drag | null
-//   DocStore.prototype.moveWall(id, dx, dy)          the move: ONE undo step, or nothing at all (→ false, and
+//   DocStore.prototype.moveWall(id, dx, dy)          the move: ONE undo step (lastWallMove.values: the typed numbers it
+//                                                    changed, [{ id, was, now }]), or nothing at all (→ false, and
 //                                                    lastWallMove.why says why)
 //
 // What moves. An h / v wall goes straight sideways with every wall joined to it on its line (as a dragged
@@ -16,18 +17,19 @@
 //   - a diagonal at a corner of two other walls (a rectangle cut from corner to corner, the diagonal drawn
 //     most) leaves the corner along the wall on the side it goes to: the corner and its walls stay;
 //   - past a wall that joins the same line from the other side, and (a diagonal) round a corner of the room.
-// The numbers that hold the wall are the user's (a value typed, not one the app worked out: '벽 위치로 계산한
-// 값'): when one of them would change, nothing is done at all. After the move the wall IS where it was dropped
-// and every other corner exactly where it was, also for the next solve: the drawn proportions (the sketch
-// vectors, the solver's weakest rows) of the changed walls are written so that the solve gives these very
-// corners (moving a corner re-draws them at the new lengths, and a value next to it then changes the scale of
-// the whole plan; here the scale stays).
+// A typed value whose side gets longer or shorter gets its new inner length with the move (user 2026-12-21: "묻지 말고
+// 벽을 끌면은 그냥 자동으로 끌어지게 해줘"; numbersAt), and an h / v wall that changes one goes in steps of STEP_MM. After the
+// move the wall IS where it was dropped and every other corner exactly where it was, also for the next solve: the
+// drawn proportions (the sketch vectors, the solver's weakest rows) of the changed walls are written so that the
+// solve gives these very corners (moving a corner re-draws them at the new lengths, and a value next to it then
+// changes the scale of the whole plan; here the scale stays). Only where a diagonal at the end of a typed side
+// turned, the corners follow the whole numbers, by some mm (_wallAt, solvedPlace).
 import { findFaces, edgeFaces, findPlanarityProblem, idCounters } from './graph.js';
 import { measureSideKey } from './rooms.js';
 import { carryMerged } from './erase.js';
 import { edgeFrame } from './openings.js';
 import { wallThickness, wallOutline, finishPolygons } from './dims.js';
-import { OPENING_JAMB_MM } from './solver.js';
+import { OPENING_JAMB_MM, innerLengthBetween, thicknessPriors, scaleRatios } from './solver.js';
 
 // A step over a T or a corner on the way is made from this far before it to this far past it, so that the
 // windows, fixtures and lights on the walls there follow each small step by their own rules.
@@ -42,8 +44,21 @@ const ON_LINE = 0.02;
 const SKETCH_STRAIGHT = Math.sin(Math.PI / 180);
 // The corners of a straight diagonal wall lie on its line within this (mm); else values bent it.
 const RUN_LINE_MM = 1;
-// A typed length that would change by more than this holds the wall (mm).
+// A typed side that gets longer or shorter by more than this gets a new number (mm).
 const TIE_MM = 0.1;
+// A side that keeps its length but ends at a diagonal that turns: its inner length changes a little there. Up to this
+// (mm; the checks say nothing up to it either, model.js RESIDUAL_TOLERANCE_MM) its number stays and the drawing follows it.
+const JOINT_MM = 5;
+// An h / v wall that changes a typed number goes in steps of this (mm), so that last digits and sums stay
+// (3858 → 3978; 3600 | 2700 → 3700 | 2600).
+const STEP_MM = 10;
+// A window or door may be wider than its wall by this (mm; checks-full.js OPENING_TOL).
+const OPENING_TOL = 5;
+// Typed values whose drawn lengths are further off than before by more than this (mm): the drawing did not follow them.
+const LOOSE_MM = 0.6;
+// Corners that follow the numbers go no further than this (mm): the walls may get as much thicker or thinner (values that
+// contradicted each other before, a wall that is an outer wall now), but no wall goes elsewhere.
+const WENT_MM = 50;
 // After the move the plan's own solve must give the corners back within this (mm); nearer than FINE_MM it is
 // not corrected any more, and after ROUNDS corrections not either.
 const SOLVE_MM = 1;
@@ -266,10 +281,12 @@ function placeAt(track, s) {
   return { x: seg.x + seg.vx * (s - seg.s), y: seg.y + seg.vy * (s - seg.s) };
 }
 
-// A drag of wall edgeId by (dx, dy) mm: only its part across the wall counts.
+// A drag of wall edgeId by (dx, dy) mm: only its part across the wall counts. With derived the typed values count too:
+// where one changes, an h / v wall goes to the whole step (STEP_MM) nearest to the pointer. The preview and the drop
+// both plan here, so the blue wall is where the wall lands.
 // → { run, nh, s (mm across the wall, kept GAP_MM off a corner it can pass), tracks, events (in order),
 //     why: null | 'still' (not moved) | 'shape' (a shape it cannot do) | 'overlap' (onto another wall) } | null
-export function planWallMove(project, edgeId, dx, dy) {
+export function planWallMove(project, edgeId, dx, dy, derived = null) {
   const ix = indexOf(project);
   const run = wallRun(project, edgeId, ix);
   if (!run) return null;
@@ -302,8 +319,23 @@ export function planWallMove(project, edgeId, dx, dy) {
     if (v !== undefined) plan.s = v;
   }
   if (plan.s > stop - 1) plan.why = why || 'overlap';
+  if (!plan.why && run.orient !== 'd' && derived && numbersAt(project, derived, plan, plan.s).some((q) => q.changes)) {
+    const free = (v) => v < stop - 1 && v < ctx.limit - GAP_MM && near(v) === undefined;
+    plan.s = nearestStep(Math.abs(off), free);
+    if (!plan.s) plan.why = 'still';
+  }
   plan.events = [].concat(...plan.tracks.map((t) => t.events)).filter((ev) => ev.s < plan.s).sort((p, q) => p.s - q.s);
   return plan;
+}
+
+// The whole step (STEP_MM) nearest to s that is free, 0 when no other is nearer.
+function nearestStep(s, free) {
+  const k = Math.round(s / STEP_MM);
+  for (let i = 0; i <= k; i++) {
+    const two = [k - i, k + i].map((q) => q * STEP_MM).sort((p, q) => Math.abs(p - s) - Math.abs(q - s));
+    for (const v of two) if (v === 0 || free(v)) return v;
+  }
+  return 0;
 }
 
 // ---- carrying it out ---------------------------------------------------------------------------------
@@ -567,7 +599,7 @@ function settle(first, w, touched, moved, typed, chains, frames, extra) {
       if (e && !inChain.has(id) && e.orient !== f.across && line(e.a) !== line(e.b)) add([{ e, from: e.a, to: e.b }]);
     }
     if (!vars.length) continue;
-    // The drawn length along a typed side stays.
+    // The drawn length along a typed side stays, or changes as its number does (v.k): the scale is value / drawn length.
     const sums = [];
     for (const v of typed) {
       if (v.orient !== f.along) continue;
@@ -577,7 +609,7 @@ function settle(first, w, touched, moved, typed, chains, frames, extra) {
       const drawn = (g, list) => list.reduce((s, { e, k }) => s + K * k * (g.nodes.get(e.b)[axis] - g.nodes.get(e.a)[axis] - (g.res.get(e.id) || ZERO)[axis]), 0);
       const row = { c: new Map(), rhs: 0, w: 100 };
       for (const { e, k } of path) if (varOf.has(e.id)) { const [i, c] = varOf.get(e.id); bump(row.c, i, K * k * c); }
-      row.rhs = drawn(w, path) - drawn(first, was); // what the touched walls have to lack more than they do
+      row.rhs = drawn(w, path) - (v.k || 1) * drawn(first, was); // what the touched walls have to lack more than they do
       sums.push(row);
     }
     const asItIs = vars.every((v) => v.r0 <= v.hi && v.r0 >= v.lo)
@@ -636,6 +668,40 @@ function leastSquares(rows, free, value) {
     }
   }
   return N.map((row, k) => (Math.abs(row[k]) < 1e-12 ? 0 : row[n] / row[k]));
+}
+
+// A wall the solver holds longer than drawn (a typed window or door on it, its shortest length) and the move makes
+// longer or passes over: nothing holds it afterwards, so its own residual takes over what it was held with. (The pulls
+// on the corners that move as one add up to nothing; what lacks there is that.) On a typed side only a little: the drawn
+// length goes with the number there. w: the walls before the move, end: after it. → w.res changed
+function takeOver(w, end, derived, typed, touched) {
+  const held = new Set(['openingFits', 'gaps'].flatMap((list) => (derived.solve[list] || []).map((q) => q.edgeId)).filter((id) => touched.has(id)));
+  if (!held.size) return;
+  const onTyped = new Set(typed.flatMap((v) => (v.orient !== 'd' && pathOf(w, v)) || []).map(({ e }) => e.id));
+  for (const f of framesOf(w, typed, chainsOf(w, touched))) {
+    const long = (g, e) => g.nodes.get(e.b)[f.axis] - g.nodes.get(e.a)[f.axis];
+    const list = [...held].map((id) => w.edges.get(id)).filter((e) => {
+      if (e.orient === f.across || f.line(e.a) === f.line(e.b)) return false;
+      const then = end.edges.get(e.id), was = long(w, e);
+      return !then || Math.sign(was) * long(end, then) > Math.abs(was) + TIE_MM || was * long(end, then) < 0;
+    });
+    if (!list.length) continue;
+    const rows = new Map();
+    for (const e of w.edges.values()) {
+      if (e.orient === f.across || f.line(e.a) === f.line(e.b)) continue;
+      const i = list.indexOf(e), r = (w.res.get(e.id) || ZERO)[f.axis];
+      for (const [id, s] of [[e.a, 1], [e.b, -1]]) for (const [cl, part] of f.parts(id)) {
+        if (!rows.has(cl)) rows.set(cl, { c: new Map(), rhs: 0, w: 1 });
+        rows.get(cl).rhs -= s * r * part;
+        if (i >= 0) bump(rows.get(cl).c, i, s * part);
+      }
+    }
+    const more = leastSquares([...rows.values()].filter((row) => row.c.size), list.map((_, i) => i), list.map(() => null));
+    list.forEach((e, i) => {
+      const r = w.res.get(e.id) || ZERO, q = r[f.axis] + more[i];
+      if (!onTyped.has(e.id) || Math.abs(q) < Math.abs(long(w, e)) / 2) w.res.set(e.id, { ...r, [f.axis]: q });
+    });
+  }
 }
 
 // The pulls missing where the plan's own solve (r: a derived step with .free, corner → place) is not where the plan
@@ -747,8 +813,8 @@ function stagesOf(plan) {
 
 // ---- may it? -----------------------------------------------------------------------------------------
 
-// The typed values by their two end corners. → [{ m, from, to, orient, roomA, roomB }] (a span: the rooms of its
-// first and last part)
+// The typed values by their two end corners. → [{ m, from, to, orient, roomA, roomB, first, last }] (a span: the rooms
+// of its first and last part; first / last: { sides, i, roomId }, as solver.innerLengthBetween takes them)
 function typedEnds(project, derived) {
   const rooms = new Map((derived.rooms || []).map((dr) => [dr.roomId, dr]));
   const spans = new Map((derived.spans || []).map((sp) => [sp.measureId, sp]));
@@ -757,14 +823,65 @@ function typedEnds(project, derived) {
     if (!m || !(isNum(m.value) && m.value > 0)) continue;
     const sp = spans.get(m.id);
     if (sp) {
-      out.push({ m, from: sp.from, to: sp.to, orient: sp.orient, roomA: sp.parts[0].roomId, roomB: sp.parts[sp.parts.length - 1].roomId });
+      const [first, last] = [sp.parts[0], sp.parts[sp.parts.length - 1]].map((p) => ({ sides: rooms.get(p.roomId).sides, i: p.sideIndex, roomId: p.roomId }));
+      out.push({ m, from: sp.from, to: sp.to, orient: sp.orient, roomA: first.roomId, roomB: last.roomId, first, last });
       continue;
     }
     const dr = rooms.get(m.room);
-    const side = dr && dr.sides.find((sd) => sd.key === measureSideKey(m));
-    if (side) out.push({ m, from: side.from, to: side.to, orient: side.orient, roomA: m.room, roomB: m.room });
+    const i = dr ? dr.sides.findIndex((sd) => sd.key === measureSideKey(m)) : -1;
+    if (i < 0) continue;
+    const side = dr.sides[i], end = { sides: dr.sides, i, roomId: m.room };
+    out.push({ m, from: side.from, to: side.to, orient: side.orient, roomA: m.room, roomB: m.room, first: end, last: end });
   }
   return out;
+}
+
+// What the move does to the typed values when the run has gone s: the inner lengths with its corners there, all walls
+// as thick as now. Only the values with a side or a neighbour side at a corner that goes.
+// → [{ v (typedEnds), by (mm longer), long (mm longer between the middle lines), changes (its number does: its side gets
+//      longer or shorter, or its joint at a diagonal changes by more than JOINT_MM), now (its number then, whole mm), then }]
+function numbersAt(project, derived, plan, s) {
+  const ix = indexOf(project), to = new Map();
+  for (const t of plan.tracks) if (!t.corner) to.set(t.id, placeAt(t, s));
+  const then = { get: (id) => to.get(id) || ix.nodes.get(id) };
+  const { thickness, finish } = derived.solve;
+  const out = [];
+  for (const v of typedEnds(project, derived)) {
+    const { first, last } = v, n = first.sides.length, m = last.sides.length;
+    if (![v.from, v.to, first.sides[(first.i - 1 + n) % n].from, last.sides[(last.i + 1) % m].to].some((id) => to.has(id))) continue;
+    const by = innerLengthBetween(first, last, ix.edges, then, thickness, finish) - innerLengthBetween(first, last, ix.edges, ix.nodes, thickness, finish);
+    if (!isNum(by)) continue;
+    const long = centreOf(v, then) - centreOf(v, ix.nodes);
+    const changes = Math.abs(long) > TIE_MM || Math.abs(by) > JOINT_MM;
+    out.push({ v, by, long, changes, now: changes ? Math.round(v.m.value + by) : v.m.value, then });
+  }
+  return out;
+}
+
+// How the drawn length along each typed side of `ends` (numbersAt) has to change: as the side itself, so that its walls
+// pull as they did; but the median of value / drawn length is the scale of the plan (solver.scaleRatios), so a value
+// in the middle keeps its ratio, and none crosses the middle. → Map measure id → factor
+function drawnFactors(project, derived, ends, scale) {
+  const ix = indexOf(project), priors = thicknessPriors(project, derived.rooms);
+  const spans = new Map((derived.spans || []).map((sp) => [sp.measureId, sp.parts.map((p) => ({ roomId: p.roomId, i: p.sideIndex }))]));
+  const ratios = scaleRatios(project, derived.rooms, priors, spans);
+  const order = [...ratios.values()].sort((p, q) => p - q), lo = order[(order.length - 1) >> 1], hi = order[order.length >> 1];
+  const out = new Map();
+  for (const { v, long, now, then } of ends) {
+    const ratio = ratios.get(v.m.id);
+    if (!ratio) continue;
+    const centre = (value, at) => value - (innerLengthBetween(v.first, v.last, ix.edges, at, priors, null) - centreOf(v, at));
+    const drawn = centre(v.m.value, ix.nodes) / ratio, is = centre(now, then), as = is / (drawn + long / scale);
+    const want = ratio === lo || ratio === hi ? ratio : ratio > hi ? Math.max(as, hi) : Math.min(as, lo);
+    const k = is / want / drawn;
+    if (k > 0 && isFinite(k)) out.set(v.m.id, k);
+  }
+  return out;
+}
+// The length of a typed side between the middle lines, its corners at `at`.
+function centreOf(v, at) {
+  const A = at.get(v.from), B = at.get(v.to);
+  return v.orient === 'h' ? Math.abs(B.x - A.x) : v.orient === 'v' ? Math.abs(B.y - A.y) : Math.hypot(B.x - A.x, B.y - A.y);
 }
 
 // The rooms on the two sides of wall edgeId. → Set of room ids
@@ -774,19 +891,15 @@ function roomsBeside(derived, edgeId) {
   return new Set((pair || []).filter((i) => i != null).map((i) => byFace.get(i)).filter((id) => id != null));
 }
 
-// Does a typed value hold the run? → null | 'value' (its length would change) | 'corner' (it is taken to a
-// corner a diagonal of its room would leave)
-function heldBy(project, derived, plan) {
+// The typed values of the sides that end at a corner a diagonal of the run leaves, in the rooms beside it: those rooms have
+// other corners there afterwards. → Set of measure ids
+function leavesTyped(project, derived, plan) {
   const ix = indexOf(project);
-  const shift = new Map();
   const corners = []; // { node, rooms }
   for (const t of plan.tracks) {
     if (t.corner) {
       const R = t.events.find((ev) => ev.type === 'leave').run;
       corners.push({ node: t.corner, rooms: roomsBeside(derived, R) });
-    } else {
-      const p = placeAt(t, plan.s), q = ix.nodes.get(t.id);
-      shift.set(t.id, { x: p.x - q.x, y: p.y - q.y });
     }
     for (const ev of t.events) {
       if (ev.type !== 'turn' || ev.s >= plan.s) continue;
@@ -794,19 +907,8 @@ function heldBy(project, derived, plan) {
       if (own) corners.push({ node: ev.over, rooms: roomsBeside(derived, own) });
     }
   }
-  let corner = false;
-  for (const v of typedEnds(project, derived)) {
-    const p = shift.get(v.from) || ZERO, q = shift.get(v.to) || ZERO;
-    const A = ix.nodes.get(v.from), B = ix.nodes.get(v.to);
-    if (!A || !B) continue;
-    const change = v.orient === 'h' ? q.x - p.x : v.orient === 'v' ? q.y - p.y
-      : Math.hypot(B.x + q.x - A.x - p.x, B.y + q.y - A.y - p.y) - Math.hypot(B.x - A.x, B.y - A.y);
-    if (Math.abs(change) > TIE_MM) return 'value';
-    for (const c of corners) {
-      if ((v.from === c.node && c.rooms.has(v.roomA)) || (v.to === c.node && c.rooms.has(v.roomB))) corner = true;
-    }
-  }
-  return corner ? 'corner' : null;
+  if (!corners.length) return new Set();
+  return new Set(typedEnds(project, derived).filter((v) => corners.some((c) => (v.from === c.node && c.rooms.has(v.roomA)) || (v.to === c.node && c.rooms.has(v.roomB)))).map((v) => v.m.id));
 }
 
 // Does the dropped run cross or cover another wall, or turn a wall of its own round? clashes(nodeMap, edges,
@@ -837,17 +939,22 @@ function lands(project, derived, plan, w, touched, clashes) {
 
 // Once a value gives the plan its scale, the solver keeps a wall long enough for a window or door of typed width
 // (solver.js, 'opening' rows): a wall made shorter than that would not stay. before / after: { project, derived }.
-function opensFit(before, after) {
+// asListed (a move that changes numbers; they hold a wall that is just as long as its window or door): only what the
+// check list would call wider than its wall afterwards and not before (checks-full.js openingWide), or what the solver
+// does keep longer afterwards.
+function opensFit(before, after, asListed = false) {
   if (!(before.project.measures || []).some((m) => m && isNum(m.value) && m.value > 0)) return true;
-  const spare = (st, o) => {
+  const over = (st, o) => {
     const f = edgeFrame(st.project, st.derived, o.edge);
-    return f ? (f.run ? f.run.hi - f.run.lo : f.hi - f.lo) - o.width - 2 * OPENING_JAMB_MM : 0;
+    return f ? (f.run ? f.run.hi - f.run.lo : f.hi - f.lo) - o.width : 0;
   };
   const was = new Map((before.project.openings || []).map((o) => [o.id, o]));
+  const kept = new Set((after.derived.solve.openingFits || []).map((q) => q.openingId));
   for (const o of after.project.openings || []) {
     if (!(isNum(o.width) && o.width > 0) || !was.has(o.id)) continue;
-    const now = spare(after, o);
-    if (now < -0.5 && now < spare(before, was.get(o.id)) - 0.5) return false;
+    const now = over(after, o), then = over(before, was.get(o.id));
+    if (asListed && now < -OPENING_TOL && then >= -OPENING_TOL) return false;
+    if ((asListed ? kept.has(o.id) && now < 2 * OPENING_JAMB_MM - JOINT_MM : now < 2 * OPENING_JAMB_MM - 0.5) && now < then - 0.5) return false;
   }
   return true;
 }
@@ -898,8 +1005,7 @@ function signature(faces) {
 }
 
 // A side marked 확인필요 without a value is kept by its two corners: when a diagonal leaves one of them, the
-// sides of its rooms that go to the new corner take their marks along (a side with a value there holds the
-// wall, heldBy). → measures
+// sides of its rooms that go to the new corner take their marks along (a side with a value: _wallOff). → measures
 function renameCorners(measures, derived, plan, events) {
   let out = measures;
   const track = new Map(plan.tracks.map((t) => [t.id, t]));
@@ -922,12 +1028,23 @@ function renameCorners(measures, derived, plan, events) {
 
 // ---- store command -----------------------------------------------------------------------------------
 
+// The measures with other numbers (Map id → value); the others as they are in `typed` (before the move). A number
+// typed as a sum becomes one number; 확인필요 and the rest stay on it.
+function withNumbers(measures, typed, numbers) {
+  const was = new Map((typed || []).map((m) => [m.id, m]));
+  return (measures || []).map((m) => {
+    if (numbers.has(m.id)) return { ...m, value: numbers.get(m.id), parts: [numbers.get(m.id)] };
+    const o = was.get(m.id);
+    return o && o.value !== m.value ? { ...m, value: o.value, parts: o.parts } : m;
+  });
+}
+
 // helpers (model.js): { clashes: wallClashes, withSplits }
 export function installWallMove(DocStore, helpers) {
   const P = DocStore.prototype;
 
   P.wallMovePreview = function wallMovePreview(edgeId, dx, dy) {
-    const plan = planWallMove(this.project, edgeId, dx, dy);
+    const plan = planWallMove(this.project, edgeId, dx, dy, this.derived);
     return plan ? movedWalls(this.project, plan, this.derived) : null;
   };
 
@@ -935,49 +1052,134 @@ export function installWallMove(DocStore, helpers) {
     this.lastWallMove = null;
     const before = this._state;
     const refuse = (why, more) => { this.lastWallMove = { why, ...more }; return false; };
-    const plan = planWallMove(before.project, edgeId, dx, dy);
+    const plan = planWallMove(before.project, edgeId, dx, dy, before.derived);
     if (!plan) return false;
-    if (plan.why === 'still' || plan.why === 'shape') return refuse(plan.why);
-    const held = heldBy(before.project, before.derived, plan);
-    if (held) return refuse(held);
     if (plan.why) return refuse(plan.why);
+    const left = leavesTyped(before.project, before.derived, plan);
 
+    // The typed values that change with it. (A number under 1 mm: the room is gone there.)
+    let ends = numbersAt(before.project, before.derived, plan, plan.s);
+    if (ends.some((q) => !(q.now >= 1))) return refuse('overlap');
+    let r = left.size ? this._wallOff(before, plan, left, helpers) : this._wallAt(before, plan, ends, helpers);
+    const beside = (q) => q.loose + q.went;
+    const take = (list) => {
+      const q = this._wallAt(before, plan, list, helpers);
+      const better = !q.why && beside(q) < beside(r);
+      if (better) { r = q; ends = list; }
+      return better;
+    };
+    // A diagonal turned at a side whose number stays, and other typed values fix those corners: the drawing cannot follow
+    // it (or only by moving other corners as far). Then the number changes, also for less than JOINT_MM.
+    if (!r.why && !left.size && (r.loose > LOOSE_MM || r.went > JOINT_MM) && ends.some((q) => !q.changes && Math.abs(q.by) > 0.5)) {
+      take(ends.map((q) => (q.changes ? q : { ...q, changes: true, now: Math.round(q.v.m.value + q.by) })));
+    }
+    // Typed values that contradict each other a little share that out anew where a diagonal turned: the numbers that change
+    // are read off the drawing again.
+    for (let round = 0; round < 3 && !r.why && !left.size && beside(r) > LOOSE_MM; round++) {
+      const list = ends.map((q) => (q.changes ? { ...q, now: q.now + Math.round(r.further.get(q.v.m.id) || 0) } : q));
+      if (list.every((q, i) => q.now === ends[i].now) || !take(list)) break;
+    }
+    if (!r.why && r.went > WENT_MM) r = { why: 'solve', off: r.went };
+    if (r.why) return refuse(r.why, r.off ? { off: r.off } : null);
+    this._commitState('moveWall', { project: r.project, derived: r.derived }, { dropped: r.dropped, detached: r.detached, detail: { edgeId } });
+    const now = new Map((r.project.measures || []).map((m) => [m.id, m.value]));
+    const values = (before.project.measures || []).filter((m) => now.has(m.id) && now.get(m.id) !== m.value).map((m) => ({ id: m.id, was: m.value, now: now.get(m.id) }));
+    this.lastWallMove = { why: null, off: r.off, values };
+    return true;
+  };
+
+  // A diagonal that leaves corners where typed sides end (left: the ids of their values): first as without those numbers
+  // (their sides are kept like marks, renameCorners), then each gets the number its side has now, and the corners follow the
+  // whole numbers (by less than 1 mm). Where another corner would go by more than 2 × JOINT_MM (values that contradict each
+  // other), it is refused as before, 'corner'. → as _wallAt
+  P._wallOff = function _wallOff(before, plan, left, helpers) {
+    const { project, derived } = before, was = new Map((project.measures || []).map((m) => [m.id, m]));
+    const change = (list, as) => list.map((m) => (left.has(m.id) ? { ...m, ...as(m.id) } : m));
+    const bare = { ...before, project: { ...project, measures: change(project.measures, () => ({ value: null, parts: [], check: true })) } };
+    const r = this._wallAt(bare, plan, numbersAt(bare.project, derived, plan, plan.s), helpers, true);
+    if (r.why) return r;
+    const lengths = (st) => {
+      const ix = indexOf(st.project), { thickness, finish } = st.derived.solve;
+      return new Map(typedEnds({ ...st.project, measures: change(st.project.measures, () => ({ value: 1 })) }, st.derived)
+        .map((v) => [v.m.id, innerLengthBetween(v.first, v.last, ix.edges, ix.nodes, thickness, finish)]));
+    };
+    const from = lengths(before), to = lengths(r);
+    const numbers = new Map([...left].map((id) => [id, Math.round(was.get(id).value + to.get(id) - from.get(id))]));
+    if ([...numbers.values()].some((v) => !(v >= 1))) return { why: 'corner' };
+    const measures = change(r.project.measures, (id) => ({ value: numbers.get(id), parts: numbers.get(id) === was.get(id).value ? was.get(id).parts : [numbers.get(id)], check: was.get(id).check }));
+    // Where the drawing does not agree with the numbers (a room that was not drawn in proportion), it is drawn anew, each wall
+    // as long as it is now: without these numbers nothing held it, and with them the scale is another.
+    const at = new Map(r.project.nodes.map((n) => [n.id, n])), scale = derived.solve.scale > 0 ? derived.solve.scale : 1;
+    const redrawn = r.project.edges.map((e) => ({ ...e, sketch: { dx: (at.get(e.b).x - at.get(e.a).x) / scale, dy: (at.get(e.b).y - at.get(e.a).y) / scale } }));
+    let best = null;
+    for (const edges of [r.project.edges, redrawn]) {
+      let next = null, nodes = r.project.nodes;
+      for (let round = 0; round < 3 * ROUNDS && !(next && next.off <= FINE_MM); round++) {
+        const doc = { ...r.project, nodes, edges, measures }, given = facesAfter(r, doc, true), q = given ? this._deriveSlide(doc, r, given) : null;
+        if (!q || q.project.measures.length !== project.measures.length) { next = null; break; }
+        next = { ...q, off: solveOff(q) };
+        nodes = solvedPlace(next, plan);
+      }
+      if (!next || next.off > SOLVE_MM) continue;
+      const went = r.went + Math.max(0, ...next.project.nodes.map((n) => Math.hypot(n.x - at.get(n.id).x, n.y - at.get(n.id).y)));
+      if (!best || went < best.went) best = { ...next, went };
+      if (best.went <= 1) break;
+    }
+    if (!best || best.went > 2 * JOINT_MM) return { why: 'corner', off: best ? best.went : r.off };
+    return opensFit(before, best, true) ? { ...best, loose: 0, further: new Map() } : { why: 'opening' };
+  };
+
+  // The plan with the run where `plan` puts it and the typed values of `ends` (numbersAt) as they are then. Nothing is
+  // committed. → { project, derived, dropped, detached, off (mm the plan's own solve is beside its corners),
+  //   further (measure id → mm its drawn length is longer than its number, more than before), loose (the most of those),
+  //   went (mm a corner is beside the plan) } | { why, off? }. asListed: how windows and doors are judged (opensFit)
+  P._wallAt = function _wallAt(before, plan, ends, helpers, asListed = ends.some((q) => q.changes)) {
+    const values = before.project.measures || [];
+    const renumbers = ends.some((q) => q.changes);
     const sol = before.derived.solve || {};
     const scale = sol.scale > 0 ? sol.scale : before.project.sketchScale > 0 ? before.project.sketchScale : 1;
     // Where it ends, before anything is worked out.
     const end = openWork(before.project, scale);
     for (const ev of plan.events) applyEvent(end, ev);
     placeRun(end, plan, plan.s);
-    if (!lands(before.project, before.derived, plan, end, touchedBy(end, plan), helpers.clashes)) return refuse('overlap');
+    if (!lands(before.project, before.derived, plan, end, touchedBy(end, plan), helpers.clashes)) return { why: 'overlap' };
 
     const w = openWork(before.project, scale);
+    if (renumbers) takeOver(w, end, before.derived, typedEnds(before.project, before.derived), touchedBy(w, plan));
     let state = before;
     const stages = stagesOf(plan);
-    let result = null;
     for (let i = 0; i < stages.length; i++) {
       const { s, events } = stages[i];
+      const last = i === stages.length - 1;
       w.splits = []; w.removed = [];
       for (const ev of events) applyEvent(w, ev);
       placeRun(w, plan, s);
-      const last = i === stages.length - 1;
+      const numbers = new Map((last ? ends : numbersAt(before.project, before.derived, plan, s)).filter((q) => q.now !== q.v.m.value).map((q) => [q.v.m.id, q.now]));
       const step = (walls) => {
         let doc = { ...state.project, nodes: walls.nodes, edges: walls.edges };
+        if (renumbers) doc.measures = withNumbers(doc.measures, values, numbers);
         if (events.length) {
           doc.measures = renameCorners(doc.measures || [], state.derived, plan, events);
           doc = helpers.withSplits(carryMerged(state.project, doc, w.removed), w.splits, null);
         }
         const given = facesAfter(state, doc, !events.length);
-        return given ? this._deriveSlide(doc, state, given) : null;
+        const r = given ? this._deriveSlide(doc, state, given) : null;
+        return r ? { ...r, edges: walls.edges, off: solveOff(r) } : null;
       };
       const touched = touchedBy(w, plan);
       if (!last) {
         state = step(wallsOf(w, touched, w.res));
-        if (!state) return refuse('overlap');
+        if (!state) return { why: 'overlap' };
         continue;
       }
-      const typed = typedEnds(before.project, before.derived);
+      const grows = renumbers ? drawnFactors(before.project, before.derived, ends, scale) : new Map();
+      const typed = typedEnds(before.project, before.derived).map((v) => ({ ...v, k: grows.get(v.m.id) || 1 }));
       const first = openWork(before.project, scale);
       const all = new Set(w.edges.keys());
+      // How much further (or less) a typed value is from its drawn length than before.
+      const was = sol.measureResiduals || new Map();
+      const further = (r) => new Map([...(r.derived.solve.measureResiduals || [])].filter(([id]) => was.has(id)).map(([id, q]) => [id, q - was.get(id)]));
+      const loose = (r) => Math.max(0, ...[...further(r).values()].map(Math.abs));
       let next = null, base = null;
       // First the walls the move changes, then, if that is not enough, the others with them.
       for (const set of [touched, all]) {
@@ -988,32 +1190,45 @@ export function installWallMove(DocStore, helpers) {
         let extra = null, best = null;
         for (let round = 0; round < ROUNDS; round++) {
           const r = step(wallsOf(w, drawn, settle(first, w, drawn, touched, typed, chains, frames, extra)));
-          if (!r) return refuse('overlap');
-          if (!next && !best && !opensFit(before, r)) return refuse('opening');
-          r.off = solveOff(r);
+          if (!r) return { why: 'overlap' };
+          if (!next && !best && !asListed && !opensFit(before, r)) return { why: 'opening' };
           const better = !best || r.off < best.off;
           if (better) best = r;
           if (r.off <= FINE_MM || !better) break;
           extra = correction(w, frames, r, extra, touched);
         }
-        if (!next || best.off < next.off) next = best;
-        // Do the typed values still hold with every corner where it is?
-        const was = before.derived.solve.measureResiduals || new Map();
-        for (const [id, r] of next.derived.solve.measureResiduals || []) {
-          if (was.has(id) && Math.abs(r - was.get(id)) > SOLVE_MM) return refuse('angle');
-        }
-        if (next.off <= SOLVE_MM) break;
+        if (!next || best.off < next.off - (renumbers ? SOLVE_MM : 0)) next = best;
+        if ((loose(next) > SOLVE_MM && !renumbers) || next.off <= SOLVE_MM) break;
         if (base === null) base = solveOff(this._deriveSlide(before.project, before, facesAfter(before, before.project, true)));
         if (next.off <= base + SOLVE_MM) break;
       }
-      if (next.off > SOLVE_MM && next.off > base + SOLVE_MM) return refuse('solve', { off: next.off });
-      result = next;
+      if (asListed && !opensFit(before, next, true)) return { why: 'opening' };
+      const there = next.project.nodes;
+      if (loose(next) > (renumbers ? FINE_MM : SOLVE_MM)) {
+        // A typed value does not hold with every corner where the plan puts it (whole numbers, or a joint at a diagonal
+        // that turned): the corners go where the solve has them, so that nothing is left over for the next move.
+        for (let round = 0; round < 3 * ROUNDS && next.off > FINE_MM; round++) {
+          next = step({ nodes: solvedPlace(next, plan), edges: next.edges });
+          if (!next) return { why: 'overlap' };
+        }
+      }
+      if (next.off > SOLVE_MM && next.off > base + SOLVE_MM) return { why: opensFit(before, next) ? 'solve' : 'opening', off: next.off };
+      const at = new Map(there.map((n) => [n.id, n]));
+      const went = Math.max(0, ...next.project.nodes.map((n) => Math.hypot(n.x - at.get(n.id).x, n.y - at.get(n.id).y)));
+      state = { ...next, loose: loose(next), further: further(next), went };
     }
-    this._commitState('moveWall', { project: result.project, derived: result.derived },
-      { dropped: result.dropped, detached: result.detached, detail: { edgeId } });
-    this.lastWallMove = { why: null, off: result.off };
-    return true;
+    return state;
   };
+}
+
+// The corners as the plan's own solve has them (r: a derived step with .free), without the solve's common shift: most
+// corners that are not of the run stay where they are. → nodes
+function solvedPlace(r, plan) {
+  const run = new Set(plan.tracks.map((t) => t.id)), by = [];
+  for (const n of r.project.nodes) { const q = r.free.get(n.id); if (q && !run.has(n.id)) by.push({ x: q.x - n.x, y: q.y - n.y }); }
+  const mid = (axis) => { const l = by.map((d) => d[axis]).sort((p, q) => p - q); return l.length ? l[l.length >> 1] : 0; };
+  const dx = mid('x'), dy = mid('y');
+  return r.project.nodes.map((n) => { const q = r.free.get(n.id); return q ? { ...n, x: q.x - dx, y: q.y - dy } : { ...n }; });
 }
 
 // How far the plan's own solve is from the corners it keeps (mm; a common shift does not count).

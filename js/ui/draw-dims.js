@@ -47,14 +47,14 @@ export function dimStyle(opts) {
       line: 0.44 * pt, ext: 0.3 * pt, text: PAPER_STYLE.dimTextPt * pt,
       arrow: PAPER_STYLE.dimArrowMM * u, arrowHalf: PAPER_STYLE.dimArrowHalfMM * u,
       first: PAPER_STYLE.dimLineMM * u, row: PAPER_STYLE.dimRowMM * u, textGap: PAPER_STYLE.dimTextGapMM * u,
-      extGap: PAPER_STYLE.dimExtGapMM * u, extOver: PAPER_STYLE.dimExtOverMM * u, clear: PAPER_STYLE.dimClearMM * u, offsetPx: u * offK,
+      extGap: PAPER_STYLE.dimExtGapMM * u, extOver: PAPER_STYLE.dimExtOverMM * u, clear: PAPER_STYLE.dimClearMM * u, lift: PAPER_STYLE.dimLiftMM * u, offsetPx: u * offK,
       paper: true,   // numbers in the bundled output font (theme.js PAPER_FONT_STACK)
     };
   }
   const wppm = (opts && opts.worldPerPaperMM) || 60;
   return {
     line: 1, ext: 0.75, text: 14, arrow: 8, arrowHalf: 3,
-    first: 26, row: 26, textGap: 3, extGap: 5, extOver: 5, clear: 4,
+    first: 26, row: 26, textGap: 3, extGap: 5, extOver: 5, clear: 4, lift: 2,
     offsetPx: wppm * ((opts && opts.pxPerMM) || 0.06), paper: false,
   };
 }
@@ -102,7 +102,7 @@ export function layoutDimensions(ctx, project, derived, opts = {}) {
   // (A separately drawn part on paper keeps the numbers of a row in the order of its spans: placeRowTexts keepOrder.)
   const keepOrder = !!(S.paper && opts.layout && opts.layout.ofPart);
   const texts = placeChainTexts(res, {
-    k, textWidth, arrow: S.arrow, gap: S.clear, row: S.row, textGap: S.textGap, text: S.text,
+    k, textWidth, arrow: S.arrow, gap: S.clear, row: S.row, textGap: S.textGap, text: S.text, lift: S.lift,
     first: Object.fromEntries(res.chains.map((c) => [c.side, firstOf(c.side)])), allowFlip: (r) => r === 0, keepOrder,
   });
   for (const chain of res.chains) {
@@ -140,7 +140,7 @@ export function layoutDimensions(ctx, project, derived, opts = {}) {
         const off = offsets[`dim:${d.key}`];
         const midAlong = along(((d.drawA != null ? d.drawA : d.a) + (d.drawB != null ? d.drawB : d.b)) / 2);
         let flip = tp && tp.mode === 'flip';
-        let perp = 0;
+        let perp = tp && tp.lift ? sign * tp.lift : 0;
         if (off) {
           const ox = (Number(off.dx) || 0) * S.offsetPx, oy = (Number(off.dy) || 0) * S.offsetPx;
           tc = midAlong + (horizontal ? ox : oy);
@@ -216,7 +216,11 @@ function extensionObstacles(p, q, items, self) {
   const len = Math.hypot(q.x - p.x, q.y - p.y);
   const boxes = [];
   for (const other of items) {
-    if (other === self) continue;
+    if (other === self) {
+      // (Its own number, only on the plan side of its line: there its lines ran through the first and the last digit.)
+      if (self.text.mode === 'flip') boxes.push(self.textBox);
+      continue;
+    }
     if (other.aligned) {
       // A diagonal side's dimension: its turned number (as small boxes) and where its line crosses.
       boxes.push(...other.parts);
@@ -245,7 +249,8 @@ function crossing(p, q, a, b) {
   return { x: p.x + d1x * t, y: p.y + d1y * t };
 }
 
-// Pieces of the axis-aligned segment p–q that stay outside the given boxes (canvas px).
+// Pieces of the axis-aligned segment p–q that stay outside the given boxes (canvas px); a speck left between two of them
+// (shorter than half the clearance) is not drawn.
 function breakAtBoxes(p, q, boxes, pad) {
   const vertical = isVertical(p, q);
   const lo = vertical ? Math.min(p.y, q.y) : Math.min(p.x, q.x);
@@ -263,12 +268,13 @@ function breakAtBoxes(p, q, boxes, pad) {
   const out = [];
   let cur = lo;
   const pt = (s) => (vertical ? { x: c, y: s } : { x: s, y: c });
+  const piece = (a, b) => { if (b - a > pad / 2) out.push([pt(a), pt(b)]); };
   for (const [a, b] of cuts) {
-    if (a > cur) out.push([pt(cur), pt(Math.min(a, hi))]);
+    piece(cur, Math.min(a, hi));
     cur = Math.max(cur, b);
     if (cur >= hi) break;
   }
-  if (cur < hi) out.push([pt(cur), pt(hi)]);
+  piece(cur, hi);
   return out;
 }
 

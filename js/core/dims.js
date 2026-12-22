@@ -1284,19 +1284,29 @@ export function assignRows(list, opts = {}) {
 //   row: dims of one row; k: drawing units per world mm; textWidth(dim) → drawing units;
 //   arrow: arrow length, gap: clearance, both in drawing units; obstacles: { outer, flip } — [[lo, hi]]
 //   (drawing units along the axis) taken already on this row's number band on the outer side of the line /
-//   on its plan side (the numbers the other chains put past the plan's corners, placeChainTexts).
-// A number goes between the arrows when it fits; otherwise beside the span (after it, else before it),
+//   on its plan side (the numbers the other chains put past the plan's corners, placeChainTexts), and own: the
+//   same for the band of a number lifted by `lift` (default: outer); lines: [x] (drawing units along the axis) the
+//   extension lines of the rows further out, which run through this row's number band; lift: how much further
+//   from its line a number over the ends of its own extension lines is written (drawing units).
+// A number goes between the arrows when it fits; otherwise over its own arrows (overOwnArrows below). Where
+// that has no room: beside the span (after it, else before it),
 // where it does not run into a neighbour's number; then just past the number that blocks that slot,
 // if that stays close to the span; then (allowFlip: the row next to the plan, where the band between
 // the wall and the line is free) centred on the plan side of the line; then over its own span (moved along
 // it to be clear of the numbers beside it, still over its span's middle); as the last resort the slot
 // that overlaps the other numbers least (two short spans in a row, e.g. two 100 mm steps).
 // → Map dim → { mode: 'inside' | 'after' | 'before' | 'center' | 'flip', center (world coordinate along
-//               the axis), half (half text width in world mm) }   ('flip' = on the plan side of the line)
+//               the axis), half (half text width in world mm), lift (drawing units, only when lifted) }
+//               ('flip' = on the plan side of the line)
 const WALL_BETWEEN_MM = 160; // placeRowTexts: two spans this far apart (world mm) are side by side
 // placeRowTexts: the least clearance (share of `gap`) at which two numbers kept in order still read apart.
 export const SNUG_GAP = 0.8;
-export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false, obstacles = null, keepOrder = false }) {
+// placeRowTexts: how far apart (in `gap`s) a number over its own arrows stays from the numbers beside it, the first
+// that leaves it over them: a word space apart (2 mm on paper) two numbers read as two, `gap` apart they just do.
+const READ_GAPS = [2, 1.5, 1];
+// … and from an extension line it keeps off (a hair more than the `gap` at which draw-dims.js breaks the line).
+const LINE_GAP = 1.05;
+export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false, obstacles = null, keepOrder = false, lines = null, lift = 0 }) {
   const items = row.map((d) => ({ d, a: d.a * k, b: d.b * k, w: textWidth(d) })).sort((p, q) => p.a - q.a);
   const boxes = [];      // numbers on the outer side of the line
   const flipped = [];    // numbers on the plan side
@@ -1309,15 +1319,27 @@ export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false
     for (const x of obstacles.flip || []) if (isSpan(x)) flipped.push(other(x));
   }
   const res = new Map();
+  // (Lifted: its own extension lines end just past the line, under its digits.)
+  const placed = (it, mode, c) => {
+    const under = (x) => x > c - it.w / 2 && x < c + it.w / 2;
+    return { mode, center: c / k, half: it.w / 2 / k, ...(lift > 0 && mode === 'center' && (under(it.a) || under(it.b)) ? { lift } : {}) };
+  };
   const put = (it, mode, c) => {
     (mode === 'flip' ? flipped : boxes).push([c - it.w / 2, c + it.w / 2]);
-    res.set(it.d, { mode, center: c / k, half: it.w / 2 / k });
+    res.set(it.d, placed(it, mode, c));
   };
   const pending = [];
   for (const it of items) {
     if (it.w <= it.b - it.a) put(it, 'inside', (it.a + it.b) / 2);
     else pending.push(it);
   }
+  const others = obstacles && obstacles.own ? obstacles.own.filter(isSpan) : boxes.filter((box) => box.other);
+  const overArrows = () => {
+    const waits = new Set(pending.filter((it) => !res.has(it.d)));
+    const found = overOwnArrows(items, waits, [...boxes.filter((box) => !box.other), ...others], gap, (lines || []).filter(isNum));
+    for (const [it, c] of found) put(it, 'center', c);
+  };
+  overArrows();
   // (1e-9: a slot just past a number, at exactly `gap` from it, is clear of it; in floating point it came
   // out a hair inside, and the search for the next slot stood still on it.)
   const clearOf = (lo, hi, [p, q]) => hi + gap <= p + 1e-9 || lo - gap >= q - 1e-9;
@@ -1335,13 +1357,24 @@ export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false
   // of a 100 mm wall are 1.3 mm apart at 1:75, and the rule did not hold for them).
   const touching = (p, q) => q.a - p.b <= gap + WALL_BETWEEN_MM * k + 1e-9;
   const placedAt = (it) => (res.has(it.d) ? res.get(it.d).center * k : null);
+  let seen = res.size;
   for (const it of pending) {
+    // (One of its run written since, on the plan side or elsewhere: there may be room over the arrows of the rest now.)
+    if (res.size > seen) { overArrows(); seen = res.size; }
+    if (res.has(it.d)) continue;
     const i = idx.get(it);
     const prev = i > 0 ? items[i - 1] : null, next = i + 1 < items.length ? items[i + 1] : null;
     const prevC = prev ? placedAt(prev) : null, nextC = next ? placedAt(next) : null;
     const nextWaits = !!(next && isPending.has(next) && !res.has(next.d) && touching(it, next));
     const inOrder = (c) => (prevC == null || c > prevC) && (nextC == null || c < nextC);
     const half = it.w / 2;
+    // More numbers in a row than there is room for over their arrows, next to the plan (1:150 and smaller, mostly): above and
+    // below the line in turn, each at its own arrows, while a span is half as wide as its number.
+    if (allowFlip && it.b - it.a >= half) {
+      const m = (it.a + it.b) / 2;
+      if (free(m - half, m + half) && inOrder(m)) { put(it, 'center', m); continue; }
+      if (freeIn(flipped, m - half, m + half)) { put(it, 'flip', m); continue; }
+    }
     const out = it.b - it.a < 2 * arrow ? arrow : 0; // arrows drawn outside a very short span
     const after = it.b + out + gap + half;
     const before = it.a - out - gap - half;
@@ -1395,13 +1428,13 @@ export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false
       .filter((c) => Math.abs(c - mid) <= half + 1e-9 && inOrder(c)
         && boxes.every(([p, q]) => c + half + clear <= p + 1e-9 || c - half - clear >= q - 1e-9))
       .sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid))[0];
-    const own = overOwn(gap);
+    const over = overOwn(gap);
     // The slot after this span over the span of a neighbour whose number waits (that number then goes past
     // it) only when this number has no place over its own span: else it read as the neighbour's (A1 at 1:150:
     // '1500' over the 1575's span, the 1575 past the end of the chain; since 0.6.8).
     const takesNext = (m, c) => nextWaits && m === 'after' && c + half > next.a;
-    if (farther && !(own != null && takesNext(farther[0], farther[1]))) { put(it, farther[0], farther[1]); continue; }
-    if (own != null) { put(it, 'center', own); continue; }
+    if (farther && !(over != null && takesNext(farther[0], farther[1]))) { put(it, farther[0], farther[1]); continue; }
+    if (over != null) { put(it, 'center', over); continue; }
     // No free spot keeps the order: a free one that does not is still better than numbers printed over
     // each other (two 100 mm spans between two long ones on an outer row at 1:60), the nearest, however far
     // past the blocking numbers (round 2, 2026-10-31: only the near slots were tried, and 185 | 150 of
@@ -1426,8 +1459,77 @@ export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false
       .sort((p, q) => p.o - q.o)[0];
     put(it, last.m, last.c);
   }
-  if (keepOrder) putRowInOrder(items, res, k, gap, boxes.filter((box) => box.other));
+  if (keepOrder) putRowInOrder(items, res, k, gap, boxes.filter((box) => box.other), placed);
   return res;
+}
+
+// The centres nearest the wanted ones (least squares) at which the numbers of a row keep their order, `room` apart:
+// neighbours pooled while they would cross. items: [{ w }] in order; want: [centre]; first / last: the least centre of
+// the first, the greatest of the last. → [centre], or null where they do not fit between first and last.
+function centresInOrder(items, want, room, first = -Infinity, last = Infinity) {
+  const before = [0];   // the room the numbers before each one take
+  for (let i = 1; i < items.length; i++) before.push(before[i - 1] + (items[i - 1].w + items[i].w) / 2 + room);
+  const end = last - before[before.length - 1];
+  if (first > end + 1e-9) return null;
+  const pools = [];
+  want.forEach((c, i) => {
+    let pool = { sum: c - before[i], n: 1 };
+    while (pools.length && pools[pools.length - 1].sum / pools[pools.length - 1].n >= pool.sum / pool.n) {
+      const q = pools.pop();
+      pool = { sum: q.sum + pool.sum, n: q.n + pool.n };
+    }
+    pools.push(pool);
+  });
+  return pools.flatMap((pool) => Array(pool.n).fill(pool.sum / pool.n)).map((c, i) => Math.max(first, Math.min(end, c)) + before[i]);
+}
+
+// Numbers wider than their span, over their own arrows (user 2026-12-22, the two 473 of a 휴게실 written beside their
+// spans: "473 위치를 화살표 바로 위쪽으로 해야지 위치가 이상하잖아"): centred on the span; where the numbers beside it leave
+// no room for that, moved along the line, in the order of the spans and READ_GAPS apart, while it still covers the middle of
+// its span. Then clear of the extension lines of the rows further out, moved no more than that takes ("이거는 선 안겹칠정도로만
+// 아래로 내려"), but only as far as the numbers beside it stay as far apart: closer they read as one number, and the line
+// rather passes behind the number, which breaks it ("너무 가까워서 딱 붙어있을 경우에는 헷갈리니까 선이랑 조금 겹쳐서 알아볼수
+// 있도록").
+//   items: placeRowTexts's; waits: Set of those wider than their span; boxes: [[lo, hi]] the other numbers; lines: [x].
+// → Map item → centre, without the numbers that have no such place (placeRowTexts then puts them beside their span).
+function overOwnArrows(items, waits, boxes, gap, lines) {
+  const out = new Map();
+  const mid = (it) => (it.a + it.b) / 2;
+  for (let i = 0; i < items.length; i++) {
+    if (!waits.has(items[i])) continue;
+    const run = [items[i]];
+    while (i + 1 < items.length && waits.has(items[i + 1])) run.push(items[++i]);
+    // The free part of the band: up to the numbers either side of the run.
+    const from = mid(run[0]), to = mid(run[run.length - 1]);
+    const lo = Math.max(-Infinity, ...boxes.filter(([p, q]) => (p + q) / 2 <= from).map((box) => box[1]));
+    const hi = Math.min(Infinity, ...boxes.filter(([p, q]) => (p + q) / 2 > from).map((box) => box[0]));
+    if (hi < to) continue;
+    for (const gaps of READ_GAPS) {
+      const room = gaps * gap;
+      const at = centresInOrder(run, run.map(mid), room, lo + room + run[0].w / 2, hi - room - run[run.length - 1].w / 2);
+      if (!at || !run.every((it, n) => Math.abs(at[n] - mid(it)) <= it.w / 2 + 1e-9)) continue;
+      // (Twice: a number may have waited for the next one to move.)
+      for (let again = 0; lines.length && again < 2; again++) {
+        run.forEach((it, n) => {
+          const half = it.w / 2, m = mid(it), clear = half + LINE_GAP * gap;
+          const off = (c) => lines.every((x) => Math.abs(x - c) >= clear - 1e-9);
+          if (off(at[n])) return;
+          const least = (n > 0 ? at[n - 1] + run[n - 1].w / 2 : lo) + room + half;
+          const most = (n + 1 < run.length ? at[n + 1] - run[n + 1].w / 2 : hi) - room - half;
+          // The nearest place clear of every line, still over the middle of the span (none, with a line in the middle or lines
+          // all along it: it stays), else that way as far as the numbers beside it leave room.
+          const spots = lines.flatMap((x) => [x - clear, x + clear]).filter((c) => Math.abs(c - m) <= half + 1e-9 && off(c))
+            .sort((p, q) => Math.abs(p - m) - Math.abs(q - m));
+          const spot = spots.find((c) => c >= least - 1e-9 && c <= most + 1e-9);
+          if (spot != null) at[n] = spot;
+          else if (spots.length) at[n] = Math.max(least, Math.min(most, spots[0]));
+        });
+      }
+      run.forEach((it, n) => out.set(it, at[n]));
+      break;
+    }
+  }
+  return out;
 }
 
 // placeRowTexts with keepOrder (the chains of a separately drawn part on paper, printlayout.js separateParts): a row whose
@@ -1436,27 +1538,16 @@ export function placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip = false
 // middle of its span as the others let it (the least squares: neighbours pooled while they would cross), unless that runs
 // into a number of another chain (others). Every other row stays where it is: a plan of one part prints as it always has,
 // and zoomed out on the screen every row is out of order. items: placeRowTexts's; res: its result, changed in place. → nothing
-function putRowInOrder(items, res, k, gap, others) {
+function putRowInOrder(items, res, k, gap, others, placed) {
   const row = items.filter((it) => res.get(it.d).mode !== 'flip');
   const placedAt = (it) => res.get(it.d).center * k;
   if (row.every((it, i) => i === 0 || placedAt(row[i - 1]) < placedAt(it))) return;
-  const before = [0];   // the room the numbers before each one take
-  for (let i = 1; i < row.length; i++) before.push(before[i - 1] + (row[i - 1].w + row[i].w) / 2 + gap);
-  const pools = [];
-  row.forEach((it, i) => {
-    let pool = { sum: (it.a + it.b) / 2 - before[i], n: 1 };
-    while (pools.length && pools[pools.length - 1].sum / pools[pools.length - 1].n >= pool.sum / pool.n) {
-      const q = pools.pop();
-      pool = { sum: q.sum + pool.sum, n: q.n + pool.n };
-    }
-    pools.push(pool);
-  });
-  const centres = pools.flatMap((pool) => Array(pool.n).fill(pool.sum / pool.n)).map((c, i) => c + before[i]);
+  const centres = centresInOrder(row, row.map((it) => (it.a + it.b) / 2), gap);
   const clear = (c, half) => others.every(([p, q]) => c + half + gap <= p + 1e-9 || c - half - gap >= q - 1e-9);
   if (!row.every((it, i) => clear(centres[i], it.w / 2))) return;
   row.forEach((it, i) => {
     const moved = Math.abs(centres[i] - placedAt(it)) > 1e-6;
-    if (moved) res.set(it.d, { mode: 'center', center: centres[i] / k, half: it.w / 2 / k });
+    if (moved) res.set(it.d, placed(it, 'center', centres[i]));
   });
 }
 
@@ -1473,15 +1564,16 @@ export const CORNER_TOUCH = 0.1;
 // and left '1500' before theirs at the top-left corner). Coordinates: drawing units = world mm × k.
 //   res: buildDimensions result; opts: { k, textWidth(dim) → drawing units, arrow, gap (as placeRowTexts),
 //   first: { top, right, bottom, left } (each side's first row from the plan's outer face; a missing one:
-//   firstDefault), row (between rows), textGap (line → number), text (number height), allowFlip(rowIndex)
+//   firstDefault), row (between rows), textGap (line → number), text (number height), lift (placeRowTexts),
+//   allowFlip(rowIndex)
 //   (default: the row next to the plan), keepOrder (placeRowTexts: only for a separately drawn part on paper) }, all in drawing units.
-// → Map dim → { mode, center, half } (placeRowTexts)
+// → Map dim → { mode, center, half, lift } (placeRowTexts)
 export function placeChainTexts(res, opts = {}) {
   const out = new Map();
   const b = res && res.bounds;
   if (!b || !(opts.k > 0)) return out;
   const { k, textWidth, arrow, gap } = opts;
-  const step = opts.row || 0, textGap = opts.textGap || 0, text = opts.text || 0;
+  const step = opts.row || 0, textGap = opts.textGap || 0, text = opts.text || 0, lift = opts.lift || 0;
   const allowFlip = typeof opts.allowFlip === 'function' ? opts.allowFlip : (r) => r === 0;
   const taken = [];   // numbers placed so far: { side, x0, x1, y0, y1 } (drawing units)
   for (const chain of res.chains || []) {
@@ -1491,9 +1583,9 @@ export function placeChainTexts(res, opts = {}) {
     const first = opts.first && opts.first[side] > 0 ? opts.first[side] : (opts.firstDefault || 0);
     chain.rows.forEach((row, r) => {
       const s = face + sign * (first + r * step);
-      // The band a number takes across the chain: outside the line (dir 1) or on its plan side (dir −1).
-      const band = (dir) => { const p = s + dir * sign * textGap, q = s + dir * sign * (textGap + text); return [Math.min(p, q), Math.max(p, q)]; };
-      const outer = band(1), flip = band(-1);
+      // The band a number takes across the chain: outside the line (dir 1), lifted there, or on its plan side (dir −1).
+      const band = (dir, up = 0) => { const p = s + dir * sign * (textGap + up), q = s + dir * sign * (textGap + up + text); return [Math.min(p, q), Math.max(p, q)]; };
+      const outer = band(1), flip = band(-1), lifted = band(1, lift);
       const across = (t) => (horizontal ? [t.y0, t.y1] : [t.x0, t.x1]);
       const along = (t) => (horizontal ? [t.x0, t.x1] : [t.y0, t.y1]);
       // (Only a number that reaches into the band by more than CORNER_TOUCH of the number height: two numbers of
@@ -1507,10 +1599,15 @@ export function placeChainTexts(res, opts = {}) {
         return Math.min(q, bd[1]) - Math.max(p, bd[0]) > touch + 1e-9;
       }).map(along);
       const flipOk = !!allowFlip(r);
-      const placed = placeRowTexts(row, { k, textWidth, arrow, gap, allowFlip: flipOk, obstacles: { outer: on(outer), flip: flipOk ? on(flip) : [] }, keepOrder: !!opts.keepOrder });
+      // The extension lines of the rows further out run through this row (drawn at drawA / drawB, as draw-dims.js does).
+      const lines = chain.rows.slice(r + 1).flat().flatMap((d) => (d.extFrom || []).map((_, i) => (i === 0 ? (d.drawA != null ? d.drawA : d.a) : (d.drawB != null ? d.drawB : d.b)) * k));
+      const placed = placeRowTexts(row, {
+        k, textWidth, arrow, gap, lift, lines, allowFlip: flipOk, keepOrder: !!opts.keepOrder,
+        obstacles: { outer: on(outer), own: on(lifted), flip: flipOk ? on(flip) : [] },
+      });
       for (const [d, tp] of placed) {
         out.set(d, tp);
-        const c = tp.center * k, h = tp.half * k, bd = tp.mode === 'flip' ? flip : outer;
+        const c = tp.center * k, h = tp.half * k, bd = tp.mode === 'flip' ? flip : tp.lift ? lifted : outer;
         taken.push(horizontal ? { side, x0: c - h, x1: c + h, y0: bd[0], y1: bd[1] } : { side, x0: bd[0], x1: bd[1], y0: c - h, y1: c + h });
       }
     });
@@ -1539,7 +1636,7 @@ export function chainObstacles(res, wpu, S, textWidth, firsts = null, keepOrder 
   if (!b) return { segs, boxes };
   const k = 1 / wpu;
   const texts = placeChainTexts(res, {
-    k, textWidth, arrow: S.arrow, gap: S.clear, first: firsts, firstDefault: S.first, row: S.row, textGap: S.textGap, text: S.text, keepOrder,
+    k, textWidth, arrow: S.arrow, gap: S.clear, first: firsts, firstDefault: S.first, row: S.row, textGap: S.textGap, text: S.text, lift: S.lift, keepOrder,
   });
   for (const chain of res.chains || []) {
     const side = chain.side, sign = side === 'top' || side === 'left' ? -1 : 1;
@@ -1559,7 +1656,7 @@ export function chainObstacles(res, wpu, S, textWidth, firsts = null, keepOrder 
         });
         const tp = texts.get(d);
         if (!tp) continue;
-        const c = s + (tp.mode === 'flip' ? -sign : sign) * (S.textGap + S.text / 2) * wpu, hh = (S.text / 2) * wpu;
+        const c = s + (tp.mode === 'flip' ? -sign : sign) * (S.textGap + S.text / 2 + (tp.lift || 0)) * wpu, hh = (S.text / 2) * wpu;
         boxes.push(horizontal
           ? { minX: tp.center - tp.half, maxX: tp.center + tp.half, minY: c - hh, maxY: c + hh, side }
           : { minX: c - hh, maxX: c + hh, minY: tp.center - tp.half, maxY: tp.center + tp.half, side });
@@ -1571,7 +1668,7 @@ export function chainObstacles(res, wpu, S, textWidth, firsts = null, keepOrder 
 
 // Where the aligned dimensions go (shared by draw-dims.js and printlayout.js).
 //   res: buildDimensions result; opts: { wpu (world mm per drawing unit), S: { first, row, textGap,
-//   text, arrow, arrowHalf, extGap, extOver, clear } (drawing units, as draw-dims dimStyle),
+//   text, arrow, arrowHalf, extGap, extOver, clear, lift } (drawing units, as draw-dims dimStyle),
 //   textWidth(dim) → drawing units, walls: wallPolygons, obstacles: world polygons the numbers keep off
 //   (printlayout.js dimObstacles: fixtures, door swings), firsts: { top, right, bottom, left } the axis
 //   chains' first rows in drawing units where they differ from S.first (paper: printlayout.js chainFirstRows,

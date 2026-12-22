@@ -372,6 +372,7 @@ export const PAPER_STYLE = {
   dimRowMM: 9,           // between rows
   dimTextPt: 15.8,
   dimTextGapMM: 0.8,     // dimension line → number
+  dimLiftMM: 0.6,        // … and this much more for a number over the ends of its own extension lines (dims.js placeRowTexts)
   dimArrowMM: 2.0,
   dimArrowHalfMM: 0.65,  // half the arrowhead's width
   dimExtGapMM: 1.5,      // outer wall face → extension line
@@ -392,7 +393,7 @@ export function paperDimSizes() {
   const S = PAPER_STYLE;
   return {
     first: S.dimLineMM, row: S.dimRowMM, textGap: S.dimTextGapMM, text: S.dimTextPt * PT_MM,
-    arrow: S.dimArrowMM, arrowHalf: S.dimArrowHalfMM, extGap: S.dimExtGapMM, extOver: S.dimExtOverMM, clear: S.dimClearMM,
+    arrow: S.dimArrowMM, arrowHalf: S.dimArrowHalfMM, extGap: S.dimExtGapMM, extOver: S.dimExtOverMM, clear: S.dimClearMM, lift: S.dimLiftMM,
   };
 }
 
@@ -439,13 +440,15 @@ export function contentExtent(project, derived, scale, dimsResult = null, opts =
   // The numbers of every chain as draw-dims.js places them (dims.js placeChainTexts: a number past a corner
   // keeps clear of the other chain's numbers there), with estimated widths; none on the plan side of a line.
   const texts = placeChainTexts(dims, {
-    k, arrow: S.dimArrowMM, gap: 1, first: firsts, firstDefault: S.dimLineMM, row: S.dimRowMM, textGap: S.dimTextGapMM, text: textH,
+    k, arrow: S.dimArrowMM, gap: 1, first: firsts, firstDefault: S.dimLineMM, row: S.dimRowMM, textGap: S.dimTextGapMM, text: textH, lift: S.dimLiftMM,
     textWidth: numberWidth, allowFlip: () => false, keepOrder: opts.keepOrder,
   });
   for (const chain of dims.chains) {
     const n = chain.rows.length;
     rows[chain.side] = n;
     if (!n) continue;
+    // (Not S.dimLiftMM, by which a number over its own arrows may stand further out: 0.6 mm, into the margin at the most, where
+    // a plan that just fits would otherwise print at the next smaller scale.)
     const reach = (firsts[chain.side] > 0 ? firsts[chain.side] : S.dimLineMM) + (n - 1) * S.dimRowMM + S.dimTextGapMM + textH;
     if (chain.side === 'top') grow(0, -reach, planW, 0);
     if (chain.side === 'bottom') grow(0, planH, planW, planH + reach);
