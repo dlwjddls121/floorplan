@@ -419,6 +419,7 @@ export class PanelController {
     const s = this.state;
     const buf = this.buffer;
     if (!s || !buf.edited) return false;
+    if (s.mode === 'rect') { this._keepRectSize(); return false; }
     const parsed = buf.parse();
     buf.reset('');
     const store = this.ctx.store();
@@ -460,7 +461,6 @@ export class PanelController {
       said(`${this.ctx.roomLabel(s.roomId)} 천장고 H`);
       return true;
     }
-    // 'rect': the sizes are used only by [만들기] / [그대로]; leaving the panel drops the rectangle.
     return false;
   }
 
@@ -924,29 +924,35 @@ export class PanelController {
 
   // ---- rectangle size ------------------------------------------------------------------------
 
+  // The number being typed goes into its field: with [다음 ▶] / [만들기] / [그대로], and when the other field is
+  // tapped or Tab is pressed (tablet test 2026-12-31: 2700 typed for 가로 and then a tap on 세로 was lost without a
+  // word). Nothing is said: the number is seen in its field. An emptied field (⌫ / C) goes back to the drawn size.
+  // The sizes are used only by [만들기] / [그대로]; leaving the panel drops the rectangle with them.
+  _keepRectSize() {
+    const s = this.state;
+    if (!this.buffer.edited) return;
+    const parsed = this.buffer.parse();
+    s.values[s.active] = parsed ? parsed.value : null;
+    this.buffer.reset('');
+  }
+
   _confirmRect() {
     const s = this.state;
-    const parsed = this.buffer.parse();
-    if (this.buffer.edited) s.values[s.active] = parsed ? parsed.value : null;
-    this.buffer.reset('');
+    this._keepRectSize();
     if (s.active === 0) {
       s.active = 1;
       this._render();
       return;
     }
-    this._finishRect(false);
+    this._finishRect();
   }
 
   // [만들기] and [그대로] both use the typed sizes; a side without a typed size keeps the drawn size.
   // ([그대로] also takes a number still being typed in the active field.) Any size above 0 is a room:
   // there are very small rooms (user 2026-12-15; before, under 300 mm was refused).
-  _finishRect(fromButton = false) {
+  _finishRect() {
     const s = this.state;
-    if (fromButton && this.buffer.edited) {
-      const parsed = this.buffer.parse();
-      s.values[s.active] = parsed ? parsed.value : null;
-      this.buffer.reset('');
-    }
+    this._keepRectSize();
     const w = s.values[0] ?? s.drawn.w;
     const h = s.values[1] ?? s.drawn.h;
     if (!(w > 0 && h > 0)) {
@@ -1418,7 +1424,7 @@ export class PanelController {
           active,
           placeholder: formatMM(drawnVal),
           sub: v == null ? '그린 크기' : '',
-          onclick: () => { s.active = i; this.buffer.reset(''); this._render(); },
+          onclick: () => { this._keepRectSize(); s.active = i; this._render(); },
         }));
     };
     return el('div', { class: 'panel-inner' },
@@ -1426,7 +1432,7 @@ export class PanelController {
         el('div', { class: 'panel-title' }, '실 추가 — 실 안쪽 크기'),
         el('div', { class: 'field-row' }, box(0, '가로'), el('span', { class: 'field-sep' }, '×'), box(1, '세로')),
         el('div', { class: 'panel-actions' },
-          el('button', { type: 'button', class: 'btn btn-primary', onclick: () => this._finishRect(true) }, '그대로'),
+          el('button', { type: 'button', class: 'btn btn-primary', onclick: () => this._finishRect() }, '그대로'),
           el('button', { type: 'button', class: 'btn btn-ghost', onclick: () => this.close() }, '취소')),
         el('p', { class: 'panel-hint' }, '숫자를 넣지 않은 쪽은 그린 크기 그대로 만듭니다. 기존 벽 가까이 그리면 그 벽에 붙습니다.')),
       this.numpad.element);
